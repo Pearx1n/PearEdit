@@ -1,78 +1,161 @@
-# 梨简 PearEdit
+<div align="center">
 
-> **极简纯文本编辑器** — 克制 · 轻盈 · 专注 · 原生
+<img src="docs/images/logo.png" width="128" height="128" alt="PearEdit Logo" />
 
-**梨简 PearEdit** 是一款基于 **Tauri 2.0 + Rust + CodeMirror 6 + React/TypeScript** 打造的 Windows 轻量纯文本编辑器。面向日常 `.txt`、`.md`、`.log`、`.conf`、`.json`、`.yaml` 等纯文本与配置文件阅读写作场景，追求**零干扰的原生质感、秒开响应、极小体积与可靠的中文编码识别**。
+# 梨简 · PearEdit
 
----
+### 写字，就只是写字。
 
-## 核心特性
+极简纯文本编辑器。克制、轻盈、专注、原生。
 
-### 克制轻盈的原生界面
-- **无边框 Win11 Mica 窗口**：隐藏传统标题栏，38px 集成式标题栏搭配留白克制的胶囊标签页，支持标签拖拽排序、右键菜单、中键关闭与 Win10 实色自动降级。
-- **顶部路径面包屑栏**：紧贴标题栏下方的轻量路径导航条，点击任意父级目录直达 Windows 资源管理器，点击文件名高亮定位文件，右键一键复制完整路径，写作 Markdown 时实时显示当前所处标题章节。
-- **独立多标签偏好设置（`Ctrl+,`）**：按「外观与排版」「编辑体验」「格式与编码」「快捷键与关于」分区呈现，支持实时排版预览、行高与字号调节、默认新建编码/换行符与保存时清理规则。
-- **免打扰全屏（`F11`） & 双主题**：支持浅色 / 深色 / 跟随 Windows 系统自动切换（冷启动读取系统主题，不闪屏），并同步切换 Win11 Mica 深浅色调。
+<p>
+  <img src="https://img.shields.io/badge/Version-v1.0.0-16A34A?style=flat-square" alt="Version v1.0.0" />
+  <img src="https://img.shields.io/badge/Core-Tauri%202.0%20%2B%20Rust-orange?style=flat-square" alt="Tauri 2.0 + Rust" />
+  <img src="https://img.shields.io/badge/Editor-CodeMirror%206-blueviolet?style=flat-square" alt="CodeMirror 6" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/Size-1.55%20MiB%20NSIS%20%7C%203.78%20MiB%20Portable-10B981?style=flat-square" alt="1.55 MiB NSIS / 3.78 MiB Portable" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
+</p>
 
-### 工业级中文编码与数据安全
-- **中文 0 乱码自动识别**：Rust 后端集成 `chardetng` + `encoding_rs`，按 `UTF-32 BOM → UTF-8 BOM → UTF-16 BOM → 严格 UTF-8 → 无 BOM UTF-16（含中文评分）→ 头中尾三段采样中文优先` 顺序识别 `UTF-8`、`UTF-8 BOM`、`GBK`、`GB18030`、`GB2312`、`Big5`、`UTF-16 LE/BE`、`UTF-32 LE/BE`、`Shift_JIS`、`EUC-KR`、`Windows-1252`。
-- **转换与重新解释分离**：状态栏编码菜单清晰区分「转换保存编码」与「以目标编码重新解释」，未保存文档重新解释前提供保护确认，绝不静默丢失草稿。
-- **原子写入与三重数据保护**：
-  - 同目录临时文件写入 → `fsync` → 原子替换，防止崩溃或磁盘满导致文件截断；
-  - 外部修改冲突检测，防止覆盖其他程序刚保存的内容；
-  - 非 Unicode 编码写入前检测不可映射字符（如 GBK 保存 Emoji），未确认绝不破坏原文件；
-  - 自动拦截二进制文件与 >100 MB 超大文件，支持意外退出后的未保存文档恢复。
+**[下载最新版本](../../releases/latest)** · [问题反馈](../../issues)
 
-### 专注高效的编辑体验
-- **CodeMirror 6 引擎**：虚拟滚动、多光标编辑、每标签独立撤销历史与滚动位置缓存（LRU 内存控制）、按键防抖零全量拷贝、>10 MB 自动切换大文件极速模式。
-- **23 种语法按需异步分包**：纯文本、Markdown、JSON、YAML、INI、TOML、Shell、Batch、XML、HTML、JS/TS、CSS、Python、Rust、C/C++、Java/Kotlin、Go、Ruby、Lua、Dockerfile、Diff、SQL。
-- **浮动查找与替换（`Ctrl+F` / `Ctrl+H`）**：区分大小写、全词匹配、正则安全校验（拦截嵌套量词卡顿）、实时匹配计数与可展开的「查看全部结果」跳转列表。
-- **导航与效率工具**：`Ctrl+G` 跳转行、`Ctrl+Shift+O` Markdown 大纲侧边栏、`Ctrl+Shift+T` 恢复最近关闭标签、`Ctrl+P` 打印/另存为 PDF、单实例多文件打开与 Win32 Job Object 零孤儿 WebView2 进程。
+</div>
 
 ---
 
-## 常用快捷键
+## 为什么选梨简
 
-| 快捷键 | 功能 |
-| :--- | :--- |
-| `Ctrl+N` / `Ctrl+O` | 新建标签页 / 打开文件 |
-| `Ctrl+S` / `Ctrl+Shift+S` | 保存 / 另存为 |
-| `Ctrl+W` / `Ctrl+Shift+T` | 关闭标签页 / 恢复最近关闭标签 |
-| `Ctrl+Tab` / `Ctrl+1..9` | 切换标签页 |
-| `Ctrl+F` / `Ctrl+H` | 查找 / 查找并替换 |
-| `Ctrl+G` | 跳转到指定行 |
-| `Ctrl+Shift+O` | 开关 Markdown 大纲侧边栏 |
-| `Alt+↑` / `Alt+↓` | 上移 / 下移当前行 |
-| `Ctrl+Shift+D` / `Ctrl+Shift+K` | 复制当前行 / 删除当前行 |
-| `Alt+Z` / `Ctrl+L` / `Ctrl+Shift+I` | 自动换行 / 显隐行号 / 显隐不可见字符 |
-| `Ctrl+,` | 打开偏好设置 |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大 / 缩小 / 重置字号 |
-| `Ctrl+P` | 打印 / 导出 PDF |
-| `F11` | 免打扰全屏模式 |
+记事本太简陋，IDE 太重。梨简站在中间，只做一件事：把纯文本写好。
 
----
+- **原生质感。** 无边框 Win11 Mica 窗口，38px 集成标题栏，胶囊标签页。安装包仅 **1.55 MiB**，零干扰，秒开。
+- **中文 0 乱码。** GBK、GB18030、GB2312、UTF-16、UTF-32、Big5 自动识别。老文件打开就是对的，不用猜编码。
+- **数据安全。** 原子写入、外部冲突检测、不可映射字符拦截。崩溃、断电、磁盘满，文件不截断。
+- **大文件也快。** CodeMirror 6 虚拟滚动，10 MB 以上自动极速模式。日志再大，输入不卡。
+- **免费开源。** MIT 协议。没有订阅，没有账号，没有云端。
 
-## 本地开发与构建
+<p align="center">
+  <img src="docs/screenshots/main.png" width="860" alt="梨简主界面 — 浅色云母、路径面包屑与大纲" />
+</p>
 
-环境要求：Node.js 22+、Rust（MSVC 工具链）、Windows WebView2 Runtime。
+## 设计
 
-```bash
-# 安装依赖
+### Mica。克制到只剩文字。
+
+隐藏传统标题栏，集成式标题栏搭配留白克制的胶囊标签页，右侧仅保留搜索、偏好设置与视图菜单 3 个舒展图标。标签支持拖拽排序、右键菜单、中键关闭。Win10 自动实色降级。
+
+浅色、深色、跟随系统。冷启动读取系统主题，不闪屏，Mica 深浅色同步切换。`F11` 免打扰全屏，屏幕上只剩你的字。
+
+### 路径面包屑。一眼知道在哪。
+
+标题栏下方轻量路径导航条。点击任意父级目录直达 Windows 资源管理器，点击文件名高亮定位，右键复制完整路径。写 Markdown 时，右侧实时显示当前所处标题章节。
+
+### 偏好设置。分区，实时预览。
+
+`Ctrl+,` 打开独立多标签设置：外观与排版、编辑体验、格式与编码、快捷键与关于。行高字号实时预览，默认编码、换行符、保存清理规则一次定好。
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="760" alt="梨简偏好设置 — 四分区与实时排版预览" />
+</p>
+
+## 编码
+
+### 打开，就是对的。
+
+Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 BOM → UTF-8 BOM → UTF-16 BOM → 严格 UTF-8 → 无 BOM UTF-16 中文评分 → 头中尾三段采样中文优先。
+
+支持 UTF-8、UTF-8 BOM、GBK、GB18030、GB2312、Big5、UTF-16 LE/BE、UTF-32 LE/BE、Shift_JIS、EUC-KR、Windows-1252。几十年前的中文老文件，打开不乱码。
+
+### 转换与重新解释。分得清清楚楚。
+
+状态栏编码菜单明确区分「转换保存编码」与「以目标编码重新解释」。未保存文档重新解释前保护确认，绝不静默丢失草稿。
+
+## 安全
+
+### 保存，三重保护。
+
+- **原子写入。** 同目录临时文件 → `fsync` → 原子替换。崩溃或磁盘满，原文件完好。
+- **外部冲突检测。** 文件被其他程序改过，保存前提醒，绝不静默覆盖。
+- **不可映射拦截。** GBK 保存 Emoji 这类存不下的字符，写盘前检测，未确认不破坏原文件。
+
+二进制文件与 100 MB 以上超大文件自动拦截。意外退出后，未保存文档可恢复。单实例多文件打开，Win32 Job Object 托管，零孤儿 WebView2 进程。
+
+## 编辑
+
+### CodeMirror 6。快，且不吃内存。
+
+虚拟滚动、多光标、每标签独立撤销历史与滚动位置缓存，LRU 内存控制。按键防抖零全量拷贝，10 MB 以上自动大文件极速模式。
+
+23 种语法按需异步分包：纯文本、Markdown、JSON、YAML、INI、TOML、Shell、Batch、XML、HTML、JS/TS、CSS、Python、Rust、C/C++、Java/Kotlin、Go、Ruby、Lua、Dockerfile、Diff、SQL。
+
+### 查找。浮动，不挡字。
+
+`Ctrl+F` / `Ctrl+H` 浮动查找替换。大小写、全词、正则，嵌套量词卡顿自动拦截。实时匹配计数，「查看全部结果」列表一键跳转。
+
+`Ctrl+G` 跳行，`Ctrl+Shift+O` Markdown 大纲，`Ctrl+Shift+T` 恢复关闭标签，`Ctrl+P` 打印或导出 PDF。
+
+<p align="center">
+  <img src="docs/screenshots/find.png" width="760" alt="梨简深色模式 — GBK 编码与浮动查找全部结果" />
+</p>
+
+## 技术规格
+
+| 项目 | 规格 |
+| --- | --- |
+| 当前版本 | v1.0.0 |
+| 核心架构 | Tauri 2.0 + Rust + React / TypeScript |
+| 编辑引擎 | CodeMirror 6 |
+| 支持平台 | Windows 11（Mica）；Win10 实色降级 |
+| 编码识别 | `chardetng` + `encoding_rs`，13 种编码支持（11 种自动识别） |
+| 语法高亮 | 23 种，按需异步分包 |
+| 大文件 | >10 MB 极速模式；>100 MB 安全拦截 |
+| 数据保护 | 原子写入 · 外部冲突检测 · 不可映射拦截 · 崩溃恢复 |
+| 文件关联 | `.txt` / `.md` / `.log` / `.ini` / `.conf` / `.json` / `.yaml` 等（含专属文档图标） |
+| 开源协议 | MIT |
+
+## 下载与安装
+
+**[前往 GitHub Releases 下载 v1.0.0](../../releases/latest)**
+
+- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.0.0-x64.exe`（免管理员权限，自动注册常见纯文本文件关联与梨简专属文档图标）
+- **单文件便携版**：`PearEdit-Win11-Portable-v1.0.0-x64.exe`（免安装，双击即用）
+
+需要 Windows WebView2 Runtime（Windows 11 系统内置）。
+
+## 快捷键
+
+| 快捷键 | 功能 | 快捷键 | 功能 |
+| --- | --- | --- | --- |
+| `Ctrl+N` / `Ctrl+O` | 新建 / 打开 | `Ctrl+S` / `Ctrl+Shift+S` | 保存 / 另存为 |
+| `Ctrl+W` / `Ctrl+Shift+T` | 关闭 / 恢复标签 | `Ctrl+Tab` / `Ctrl+1..9` | 切换标签 |
+| `Ctrl+F` / `Ctrl+H` | 查找 / 替换 | `Ctrl+G` | 跳转行 |
+| `Ctrl+Shift+O` | Markdown 大纲 | `Alt+↑` / `Alt+↓` | 上移 / 下移行 |
+| `Ctrl+Shift+D` / `K` | 复制行 / 删除行 | `Alt+Z` / `Ctrl+L` | 自动换行 / 行号 |
+| `Ctrl+,` | 偏好设置 | `Ctrl+=` / `-` / `0` | 字号缩放 |
+| `Ctrl+P` | 打印 / 导出 PDF | `F11` | 免打扰全屏 |
+
+## 从源码构建
+
+前置：Node.js 22+、Rust MSVC 工具链、Windows WebView2 Runtime。
+
+```powershell
 npm install
-
-# 启动桌面开发模式
-npm run tauri:dev
-
-# 仅构建前端
-npm run build
-
-# 运行 Rust 编码与原子写入单元测试
-cd src-tauri && cargo test --lib
-
-# 打包 Windows NSIS 安装包与便携版 EXE
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+npm run tauri:dev                                      # 桌面开发模式
+cd src-tauri && cargo test --lib                       # 编码与原子写入单元测试
+powershell -ExecutionPolicy Bypass -File .\build.ps1   # NSIS + 便携版打包
 ```
 
-## 开源协议
+## 隐私与协议
 
-本项目基于 [MIT License](./LICENSE) 开源。
+纯本地运行。文件在你的电脑上打开、编辑、保存，不上传，不记账号，零遥测。
+
+本项目基于 [MIT License](LICENSE) 开源。有帮助的话，欢迎点亮 ⭐ Star。
+
+---
+
+<div align="center">
+
+[梨想 PearMind](https://github.com/Pearx1n/PearMind) · **梨简 PearEdit** · [彼信 AfarMessage](https://github.com/Pearx1n/AfarMessage)
+
+*克制、轻盈、专注。写字，就只是写字。*
+
+</div>

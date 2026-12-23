@@ -441,12 +441,19 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
             {activeTab === "shortcuts" && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between rounded-xl border border-black/[0.07] bg-black/[0.02] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.025]">
-                  <div>
-                    <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
-                      梨简 PearEdit
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[#6e6e73] dark:text-[#98989f]">
-                      极简纯文本编辑器 · 克制、轻盈、专注、原生
+                  <div className="flex items-center gap-3">
+                    <img
+                      src="/logo.png"
+                      alt="PearEdit Logo"
+                      className="h-10 w-10 rounded-xl shadow-sm"
+                    />
+                    <div>
+                      <div className="text-[14px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+                        梨简 PearEdit
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#6e6e73] dark:text-[#98989f]">
+                        写字，就只是写字 · 克制、轻盈、专注、原生
+                      </div>
                     </div>
                   </div>
                   <div className="text-right">
