@@ -154,7 +154,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1   # NSIS + 便携版打包
 
 <div align="center">
 
-[梨想 PearMind](https://github.com/Pearx1n/PearMind) · **梨简 PearEdit** · [彼信 AfarMessage](https://github.com/Pearx1n/AfarMessage)
+[梨想 PearMind](https://github.com/Pearx1n/PearMind) · **梨简 PearEdit** · [AfarMessage](https://github.com/Pearx1n/AfarMessage)
 
 *克制、轻盈、专注。写字，就只是写字。*
 
