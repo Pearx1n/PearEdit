@@ -1,8 +1,8 @@
 node_modules/
 dist/
 release/
-demo/
-screenshots/
+/demo/
+/screenshots/
 src-tauri/target/
 *.log
 .DS_Store
