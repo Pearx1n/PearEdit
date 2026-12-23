@@ -1,0 +1,52 @@
+name: PearEdit Tauri Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows-x64:
+    name: Windows x64 (MSVC + WebView2 + NSIS)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache Cargo Registry & Build Target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-x64-pearedit-${{ hashFiles('src-tauri/Cargo.toml', 'package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-x64-pearedit-
+
+      - name: Install Frontend Dependencies
+        run: npm ci
+
+      - name: Build, Test & Package Windows Artifacts
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: PearEdit-Win11-x64-Artifacts
+          path: |
+            release/PearEdit-Win11-Setup-*-x64.exe
+            release/PearEdit-Win11-Portable-*-x64.exe
+            release/CHECKSUMS-*.txt
