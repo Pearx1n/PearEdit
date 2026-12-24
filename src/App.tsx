@@ -47,14 +47,50 @@ import {
 
 const RECOVERY_KEY = "pearedit:recovery:v1";
 const RECENT_KEY = "pearedit:recent:v1";
+const RECOVERY_MAX_CHARS = 4_000_000;
 
 interface RecoveryEntry {
+  tabId?: string;
   title: string;
   path: string | null;
   content: string;
   encoding: EncodingId;
   lineEnding: LineEnding;
   savedAt: number;
+  sourceModifiedMs?: number | null;
+  sourceSizeBytes?: number;
+  sourceContentHash?: string | null;
+}
+
+interface RecoveryPayloadV2 {
+  version: 2;
+  updatedAt: number;
+  skippedLargeTabs: string[];
+  entries: RecoveryEntry[];
+}
+
+function normalizePathKey(p: string): string {
+  return p.trim().replace(/\//g, "\\").toLowerCase();
+}
+
+function enqueueSerialized<T>(
+  queues: Map<string, Promise<unknown>>,
+  key: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const next = prev.then(task, task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  queues.set(key, tail);
+  tail.finally(() => {
+    if (queues.get(key) === tail) {
+      queues.delete(key);
+    }
+  });
+  return next;
 }
 
 let untitledCounter = 1;
@@ -84,6 +120,8 @@ function createEmptyTab(
     sizeBytes: size,
     modifiedMs: null,
     savedSizeBytes: 0,
+    savedContentHash: null,
+    revision: 0,
     hadDecodeErrors: false,
     hasMixedLineEndings: false,
     externalVersion: 0,
@@ -145,23 +183,89 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 function persistRecovery(tabs: DocumentTab[]) {
   try {
     const dirty = tabs.filter((t) => t.isDirty && t.content.length > 0);
-    const total = dirty.reduce((n, t) => n + t.content.length, 0);
     if (dirty.length === 0) {
       localStorage.removeItem(RECOVERY_KEY);
       return;
     }
-    if (total > 4_000_000) return;
-    const entries: RecoveryEntry[] = dirty.map((t) => ({
-      title: t.title,
-      path: t.path,
-      content: t.content,
-      encoding: t.encoding,
-      lineEnding: t.lineEnding,
-      savedAt: Date.now(),
-    }));
-    localStorage.setItem(RECOVERY_KEY, JSON.stringify(entries));
+
+    const entries: RecoveryEntry[] = [];
+    const skippedLargeTabs: string[] = [];
+    let usedChars = 0;
+
+    for (const t of dirty) {
+      if (usedChars + t.content.length <= RECOVERY_MAX_CHARS) {
+        usedChars += t.content.length;
+        entries.push({
+          tabId: t.id,
+          title: t.title,
+          path: t.path,
+          content: t.content,
+          encoding: t.encoding,
+          lineEnding: t.lineEnding,
+          savedAt: Date.now(),
+          sourceModifiedMs: t.modifiedMs,
+          sourceSizeBytes: t.savedSizeBytes,
+          sourceContentHash: t.savedContentHash,
+        });
+      } else {
+        skippedLargeTabs.push(t.title);
+      }
+    }
+
+    // Never keep stale older snapshots when dirty tabs exceed budget
+    if (entries.length === 0) {
+      localStorage.removeItem(RECOVERY_KEY);
+      return;
+    }
+
+    const payload: RecoveryPayloadV2 = {
+      version: 2,
+      updatedAt: Date.now(),
+      skippedLargeTabs,
+      entries,
+    };
+    localStorage.setItem(RECOVERY_KEY, JSON.stringify(payload));
   } catch {
-    // ignore storage quota errors
+    // Storage quota exceeded or disabled: remove stale snapshot so outdated content is never restored
+    try {
+      localStorage.removeItem(RECOVERY_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function parseRecoveryPayload(raw: string): { entries: RecoveryEntry[]; skippedLargeTabs: string[] } | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const isValidEntry = (e: unknown): e is RecoveryEntry =>
+      typeof e === "object" &&
+      e !== null &&
+      typeof (e as RecoveryEntry).title === "string" &&
+      typeof (e as RecoveryEntry).content === "string" &&
+      typeof (e as RecoveryEntry).encoding === "string" &&
+      typeof (e as RecoveryEntry).lineEnding === "string";
+
+    if (Array.isArray(parsed)) {
+      const entries = parsed.filter(isValidEntry);
+      return entries.length > 0 ? { entries, skippedLargeTabs: [] } : null;
+    }
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      (parsed as RecoveryPayloadV2).version === 2 &&
+      Array.isArray((parsed as RecoveryPayloadV2).entries)
+    ) {
+      const p = parsed as RecoveryPayloadV2;
+      const entries = p.entries.filter(isValidEntry);
+      const skipped = Array.isArray(p.skippedLargeTabs)
+        ? p.skippedLargeTabs.filter((x): x is string => typeof x === "string")
+        : [];
+      return entries.length > 0 ? { entries, skippedLargeTabs: skipped } : null;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -218,7 +322,21 @@ export function App() {
   const preferencesRef = useRef(preferences);
   preferencesRef.current = preferences;
   const openingPathsRef = useRef<Set<string>>(new Set());
+  const tabSaveQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const pathSaveQueuesRef = useRef<Map<string, Promise<unknown>>>(new Map());
+  const reinterpretingTabsRef = useRef<Set<string>>(new Set());
+  const tabRevisionsRef = useRef<Map<string, number>>(new Map());
   const closingRef = useRef(false);
+
+  const getTabRevision = useCallback(
+    (tabId: string) => tabRevisionsRef.current.get(tabId) ?? 0,
+    []
+  );
+  const bumpTabRevision = useCallback((tabId: string) => {
+    const next = (tabRevisionsRef.current.get(tabId) ?? 0) + 1;
+    tabRevisionsRef.current.set(tabId, next);
+    return next;
+  }, []);
   const closedStackRef = useRef<DocumentTab[]>([]);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -326,13 +444,18 @@ export function App() {
     try {
       const raw = localStorage.getItem(RECOVERY_KEY);
       if (!raw) return;
-      const entries = JSON.parse(raw) as RecoveryEntry[];
-      if (!Array.isArray(entries) || entries.length === 0) {
+      const parsed = parseRecoveryPayload(raw);
+      if (!parsed || parsed.entries.length === 0) {
         localStorage.removeItem(RECOVERY_KEY);
         return;
       }
+      const { entries, skippedLargeTabs } = parsed;
+      const skippedNote =
+        skippedLargeTabs.length > 0
+          ? `\n（另有 ${skippedLargeTabs.length} 个超大容量文档未纳入自动恢复缓存）`
+          : "";
       confirmDialog(
-        `检测到 ${entries.length} 个上次未保存的文档，是否恢复？`,
+        `检测到 ${entries.length} 个上次未保存的文档，是否恢复？${skippedNote}`,
         { title: "恢复未保存文档", okLabel: "恢复", cancelLabel: "丢弃" }
       ).then((ok) => {
         localStorage.removeItem(RECOVERY_KEY);
@@ -346,6 +469,10 @@ export function App() {
           savedEncoding: normalizeEncoding(e.encoding),
           lineEnding: normalizeLineEnding(e.lineEnding),
           savedLineEnding: normalizeLineEnding(e.lineEnding),
+          modifiedMs: e.sourceModifiedMs ?? null,
+          savedSizeBytes: e.sourceSizeBytes ?? 0,
+          savedContentHash: e.sourceContentHash ?? null,
+          revision: 1,
           syntax: detectSyntaxFromFilename(e.title),
           isDirty: true,
         }));
@@ -372,9 +499,9 @@ export function App() {
       let lastOpenedId: string | null = null;
 
       for (const filePath of paths) {
-        const key = filePath.toLowerCase();
+        const key = normalizePathKey(filePath);
         const existing = tabsRef.current.find(
-          (t) => t.path && t.path.toLowerCase() === key
+          (t) => t.path && normalizePathKey(t.path) === key
         );
         if (existing) {
           lastOpenedId = existing.id;
@@ -385,9 +512,9 @@ export function App() {
 
         try {
           const payload = await readTextFile(filePath);
-          const canonicalKey = payload.path.toLowerCase();
+          const canonicalKey = normalizePathKey(payload.path);
           const alreadyOpen = tabsRef.current.find(
-            (t) => t.path && t.path.toLowerCase() === canonicalKey
+            (t) => t.path && normalizePathKey(t.path) === canonicalKey
           );
           if (alreadyOpen) {
             lastOpenedId = alreadyOpen.id;
@@ -413,6 +540,8 @@ export function App() {
             sizeBytes: payload.sizeBytes,
             modifiedMs: payload.modifiedMs,
             savedSizeBytes: payload.sizeBytes,
+            savedContentHash: payload.contentHash,
+            revision: 0,
             hadDecodeErrors: payload.hadDecodeErrors,
             hasMixedLineEndings: payload.hasMixedLineEndings,
             externalVersion: 0,
@@ -581,6 +710,8 @@ export function App() {
             sizeBytes: file.size,
             modifiedMs: null,
             savedSizeBytes: file.size,
+            savedContentHash: null,
+            revision: 0,
             hadDecodeErrors: false,
             hasMixedLineEndings: false,
             externalVersion: 0,
@@ -600,158 +731,197 @@ export function App() {
   }, [openFilesByPaths]);
 
   const saveTabById = useCallback(
-    async (tabId: string, forceSaveAs = false): Promise<boolean> => {
-      editorRef.current?.flushPendingContent();
-      const target = tabsRef.current.find((t) => t.id === tabId);
-      if (!target) return false;
+    (tabId: string, forceSaveAs = false): Promise<boolean> => {
+      // Serialize per-tab saves so rapid Ctrl+S / close-save never execute out of order
+      return enqueueSerialized(tabSaveQueuesRef.current, tabId, async () => {
+        editorRef.current?.flushPendingContent();
+        const initialTarget = tabsRef.current.find((t) => t.id === tabId);
+        if (!initialTarget) return false;
 
-      const liveContent =
-        tabId === activeTabIdRef.current
-          ? editorRef.current?.getActiveContent() ?? target.content
-          : target.content;
-
-      let targetPath = forceSaveAs ? null : target.path;
-      if (!targetPath) {
-        const chosen = await pickSaveFilePath(target.title);
-        if (!chosen) return false;
-        targetPath = chosen;
-      }
-      const isSaveAs =
-        !target.path || targetPath.toLowerCase() !== target.path.toLowerCase();
-
-      if (target.hadDecodeErrors && !isSaveAs) {
-        const ok = await confirmDialog(
-          `“${target.title}”打开时检测到异常字节，直接保存会把这些字节永久替换为替换符。\n\n仍要保存到原文件吗？（建议取消后使用 Ctrl+Shift+S 另存为）`,
-          { title: "解码异常保护", okLabel: "仍要保存", cancelLabel: "取消" }
-        );
-        if (!ok) return false;
-      }
-
-      const snapshot = applySaveTransforms(liveContent, preferencesRef.current);
-      const snapshotEncoding = target.encoding;
-      const snapshotLineEnding = target.lineEnding;
-
-      const attemptSave = (opts: SaveTextFileOptions) =>
-        saveTextFile(
-          targetPath!,
-          snapshot,
-          snapshotEncoding,
-          snapshotLineEnding,
-          opts
-        );
-
-      try {
-        let result: SaveFileResult;
-        try {
-          result = await attemptSave({
-            expectedModifiedMs: isSaveAs ? null : target.modifiedMs,
-            expectedSizeBytes: isSaveAs ? null : target.savedSizeBytes,
-          });
-        } catch (err) {
-          const msg = extractErrorMessage(err, "保存文件失败");
-          if (msg.startsWith("EXTERNAL_MODIFIED:")) {
-            const ok = await confirmDialog(
-              `“${target.title}”在打开后已被其他程序修改。\n\n继续保存将覆盖外部更改，是否强制覆盖？（取消后可另存为以保留两个版本）`,
-              { title: "外部修改冲突", okLabel: "强制覆盖", cancelLabel: "取消" }
-            );
-            if (!ok) return false;
-            try {
-              result = await attemptSave({ forceOverwrite: true });
-            } catch (err2) {
-              const msg2 = extractErrorMessage(err2, "保存文件失败");
-              if (msg2.startsWith("UNMAPPABLE_CHARS:")) {
-                const chars = msg2.slice("UNMAPPABLE_CHARS:".length);
-                const ok2 = await confirmDialog(
-                  `当前编码 ${getEncodingLabel(snapshotEncoding)} 无法表示以下字符：${chars}\n\n继续保存会替换为替代字符且不可恢复，是否继续？`,
-                  { title: "字符无法映射", okLabel: "继续保存", cancelLabel: "取消" }
-                );
-                if (!ok2) return false;
-                result = await attemptSave({
-                  forceOverwrite: true,
-                  allowUnmappable: true,
-                });
-              } else {
-                throw err2;
-              }
-            }
-          } else if (msg.startsWith("UNMAPPABLE_CHARS:")) {
-            const chars = msg.slice("UNMAPPABLE_CHARS:".length);
-            const ok = await confirmDialog(
-              `当前编码 ${getEncodingLabel(snapshotEncoding)} 无法表示以下字符：${chars}\n\n继续保存会替换为替代字符且不可恢复，建议取消后切换为 UTF-8 保存。是否仍要继续？`,
-              { title: "字符无法映射", okLabel: "继续保存", cancelLabel: "取消" }
-            );
-            if (!ok) return false;
-            result = await attemptSave({
-              expectedModifiedMs: isSaveAs ? null : target.modifiedMs,
-              expectedSizeBytes: isSaveAs ? null : target.savedSizeBytes,
-              allowUnmappable: true,
-            });
-          } else if (msg.startsWith("READONLY:")) {
-            showToast(
-              `“${target.title}”为只读文件，请使用 Ctrl+Shift+S 另存为`,
-              "error"
-            );
-            return false;
-          } else {
-            throw err;
-          }
+        let targetPath = forceSaveAs ? null : initialTarget.path;
+        if (!targetPath) {
+          const chosen = await pickSaveFilePath(initialTarget.title);
+          if (!chosen) return false;
+          targetPath = chosen;
         }
 
-        const currentLiveAfterSave =
-          tabId === activeTabIdRef.current
-            ? editorRef.current?.getActiveContent() ?? null
-            : null;
+        // Re-check tab existence after save dialog returns (C-02)
+        if (!tabsRef.current.some((t) => t.id === tabId)) return false;
 
-        setTabs((prev) =>
-          prev.map((t) => {
-            if (t.id !== tabId) return t;
-            const latestContent = currentLiveAfterSave ?? t.content;
-            const transformedUnedited =
-              snapshot !== liveContent && latestContent === liveContent;
-            const nextContent = transformedUnedited ? snapshot : latestContent;
-            const stillDirty =
-              nextContent !== snapshot ||
-              t.encoding !== snapshotEncoding ||
-              t.lineEnding !== snapshotLineEnding;
+        const pathKey = normalizePathKey(targetPath);
 
-            return {
-              ...t,
-              path: result.path,
-              title: result.fileName,
-              content: nextContent,
-              savedContent: snapshot,
-              savedEncoding: snapshotEncoding,
-              savedLineEnding: snapshotLineEnding,
-              isDirty: stillDirty,
-              isReadonly: false,
-              sizeBytes: result.bytesWritten,
-              savedSizeBytes: result.bytesWritten,
-              modifiedMs: result.modifiedMs,
-              hadDecodeErrors: false,
-              hasMixedLineEndings: false,
-              externalVersion: transformedUnedited
-                ? t.externalVersion + 1
-                : t.externalVersion,
-              syntax:
-                t.syntax === "plain"
-                  ? detectSyntaxFromFilename(result.fileName)
-                  : t.syntax,
-            };
-          })
-        );
+        // Serialize per-normalized-path writes so two tabs saving to the same file never race
+        return enqueueSerialized(pathSaveQueuesRef.current, pathKey, async () => {
+          editorRef.current?.flushPendingContent();
+          const target = tabsRef.current.find((t) => t.id === tabId);
+          if (!target) return false;
 
-        pushRecent(result.path);
-        showToast(
-          `已保存 ${result.fileName} (${getEncodingLabel(snapshotEncoding)} · ${snapshotLineEnding})`,
-          "success"
-        );
-        return true;
-      } catch (err) {
-        showToast(extractErrorMessage(err, "保存文件失败"), "error");
-        return false;
-      }
+          const isSaveAs =
+            !target.path || normalizePathKey(targetPath!) !== normalizePathKey(target.path);
+
+          if (target.hadDecodeErrors && !isSaveAs) {
+            const ok = await confirmDialog(
+              `“${target.title}”打开时检测到异常字节，直接保存会把这些字节永久替换为替换符。\n\n仍要保存到原文件吗？（建议取消后使用 Ctrl+Shift+S 另存为）`,
+              { title: "解码异常保护", okLabel: "仍要保存", cancelLabel: "取消" }
+            );
+            if (!ok) return false;
+            if (!tabsRef.current.some((t) => t.id === tabId)) return false;
+          }
+
+          const latestTarget = tabsRef.current.find((t) => t.id === tabId);
+          if (!latestTarget) return false;
+
+          const snapshotLive =
+            tabId === activeTabIdRef.current
+              ? editorRef.current?.getActiveContent() ?? latestTarget.content
+              : latestTarget.content;
+          const snapshot = applySaveTransforms(snapshotLive, preferencesRef.current);
+          const snapshotEncoding = latestTarget.encoding;
+          const snapshotLineEnding = latestTarget.lineEnding;
+          const snapshotRevision = getTabRevision(tabId);
+          const expectedExists = !isSaveAs;
+          const expectedModifiedMs = isSaveAs ? null : latestTarget.modifiedMs;
+          const expectedSizeBytes = isSaveAs ? null : latestTarget.savedSizeBytes;
+          const expectedContentHash = isSaveAs ? null : latestTarget.savedContentHash;
+
+          const attemptSave = (opts: SaveTextFileOptions) =>
+            saveTextFile(
+              targetPath!,
+              snapshot,
+              snapshotEncoding,
+              snapshotLineEnding,
+              opts
+            );
+
+          const saveWithUnmappablePrompt = async (
+            baseOpts: SaveTextFileOptions
+          ): Promise<SaveFileResult | null> => {
+            try {
+              return await attemptSave(baseOpts);
+            } catch (err) {
+              const msg = extractErrorMessage(err, "保存文件失败");
+              if (msg.startsWith("UNMAPPABLE_CHARS:")) {
+                const chars = msg.slice("UNMAPPABLE_CHARS:".length);
+                const ok = await confirmDialog(
+                  `当前编码 ${getEncodingLabel(snapshotEncoding)} 无法表示以下字符：${chars}\n\n继续保存会替换为替代字符且不可恢复，建议取消后切换为 UTF-8 保存。是否仍要继续？`,
+                  { title: "字符无法映射", okLabel: "继续保存", cancelLabel: "取消" }
+                );
+                if (!ok) return null;
+                return await attemptSave({ ...baseOpts, allowUnmappable: true });
+              }
+              throw err;
+            }
+          };
+
+          try {
+            let result: SaveFileResult | null;
+            try {
+              result = await saveWithUnmappablePrompt({
+                expectedExists,
+                expectedModifiedMs,
+                expectedSizeBytes,
+                expectedContentHash,
+              });
+            } catch (err) {
+              const msg = extractErrorMessage(err, "保存文件失败");
+              if (msg.startsWith("EXTERNAL_DELETED:")) {
+                const ok = await confirmDialog(
+                  `“${latestTarget.title}”在磁盘上已被外部程序删除或移动。\n\n是否使用当前内容在该路径重新创建文件？（取消后可使用 Ctrl+Shift+S 另存为）`,
+                  { title: "原文件已被删除", okLabel: "重新写入", cancelLabel: "取消" }
+                );
+                if (!ok) return false;
+                result = await saveWithUnmappablePrompt({
+                  expectedExists: false,
+                  forceOverwrite: true,
+                });
+              } else if (msg.startsWith("EXTERNAL_MODIFIED:")) {
+                const ok = await confirmDialog(
+                  `“${latestTarget.title}”在打开后已被其他程序修改。\n\n继续保存将覆盖外部更改，是否强制覆盖？（取消后可另存为以保留两个版本）`,
+                  { title: "外部修改冲突", okLabel: "强制覆盖", cancelLabel: "取消" }
+                );
+                if (!ok) return false;
+                result = await saveWithUnmappablePrompt({
+                  expectedExists: false,
+                  forceOverwrite: true,
+                });
+              } else if (msg.startsWith("READONLY:")) {
+                showToast(
+                  `“${latestTarget.title}”为只读文件，请使用 Ctrl+Shift+S 另存为`,
+                  "error"
+                );
+                return false;
+              } else if (msg.startsWith("METADATA_ERROR:")) {
+                showToast(msg.slice("METADATA_ERROR:".length), "error");
+                return false;
+              } else {
+                throw err;
+              }
+            }
+
+            if (!result) return false;
+
+            const currentLiveAfterSave =
+              tabId === activeTabIdRef.current
+                ? editorRef.current?.getActiveContent() ?? null
+                : null;
+
+            setTabs((prev) =>
+              prev.map((t) => {
+                if (t.id !== tabId) return t;
+                const latestContent = currentLiveAfterSave ?? t.content;
+                const editedDuringSave =
+                  getTabRevision(tabId) !== snapshotRevision ||
+                  latestContent !== snapshotLive;
+                const transformedUnedited =
+                  !editedDuringSave && snapshot !== snapshotLive;
+                const nextContent = transformedUnedited ? snapshot : latestContent;
+                const stillDirty =
+                  editedDuringSave ||
+                  nextContent !== snapshot ||
+                  t.encoding !== snapshotEncoding ||
+                  t.lineEnding !== snapshotLineEnding;
+
+                return {
+                  ...t,
+                  path: result!.path,
+                  title: result!.fileName,
+                  content: nextContent,
+                  savedContent: snapshot,
+                  savedEncoding: snapshotEncoding,
+                  savedLineEnding: snapshotLineEnding,
+                  isDirty: stillDirty,
+                  isReadonly: false,
+                  sizeBytes: result!.bytesWritten,
+                  savedSizeBytes: result!.bytesWritten,
+                  savedContentHash: result!.contentHash,
+                  modifiedMs: result!.modifiedMs,
+                  hadDecodeErrors: false,
+                  hasMixedLineEndings: false,
+                  externalVersion: transformedUnedited
+                    ? t.externalVersion + 1
+                    : t.externalVersion,
+                  syntax:
+                    t.syntax === "plain"
+                      ? detectSyntaxFromFilename(result!.fileName)
+                      : t.syntax,
+                };
+              })
+            );
+
+            pushRecent(result.path);
+            showToast(
+              `已保存 ${result.fileName} (${getEncodingLabel(snapshotEncoding)} · ${snapshotLineEnding})`,
+              "success"
+            );
+            return true;
+          } catch (err) {
+            showToast(extractErrorMessage(err, "保存文件失败"), "error");
+            return false;
+          }
+        });
+      });
     },
-    [pushRecent, showToast]
+    [getTabRevision, pushRecent, showToast]
   );
 
   const isTabDirtyLive = useCallback((t: DocumentTab): boolean => {
@@ -780,6 +950,7 @@ export function App() {
     }
 
     editorRef.current?.evictTabState(tabId);
+    tabRevisionsRef.current.delete(tabId);
     const nextTabs = currentTabs.filter((t) => t.id !== tabId);
     if (nextTabs.length === 0) {
       const blank = createEmptyTab(
@@ -890,53 +1061,70 @@ export function App() {
     }
   }, [isTabDirtyLive]);
 
-  const handleDirtyMark = useCallback((tabId: string) => {
-    setTabs((prev) => {
-      const existing = prev.find((t) => t.id === tabId);
-      if (!existing || existing.isDirty) return prev;
-      return prev.map((t) => (t.id === tabId ? { ...t, isDirty: true } : t));
-    });
-  }, []);
+  const handleDirtyMark = useCallback(
+    (tabId: string) => {
+      bumpTabRevision(tabId);
+      setTabs((prev) => {
+        const existing = prev.find((t) => t.id === tabId);
+        if (!existing || existing.isDirty) return prev;
+        return prev.map((t) => (t.id === tabId ? { ...t, isDirty: true } : t));
+      });
+    },
+    [bumpTabRevision]
+  );
 
-  const handleContentChange = useCallback((tabId: string, content: string) => {
-    setDocTick((v) => v + 1);
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId
-          ? {
-              ...t,
-              content,
-              isDirty: recomputeDirty(t, { content }),
-            }
-          : t
-      )
-    );
-  }, []);
+  const handleContentChange = useCallback(
+    (tabId: string, content: string) => {
+      setDocTick((v) => v + 1);
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== tabId) return t;
+          if (t.content !== content) bumpTabRevision(tabId);
+          return {
+            ...t,
+            content,
+            isDirty: recomputeDirty(t, { content }),
+          };
+        })
+      );
+    },
+    [bumpTabRevision]
+  );
 
   const handleChangeLineEnding = useCallback(
     (lineEnding: LineEnding) => {
       const current = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       if (!current || current.lineEnding === lineEnding) return;
+      bumpTabRevision(current.id);
       setTabs((prev) =>
         prev.map((t) =>
           t.id === current.id
-            ? { ...t, lineEnding, isDirty: recomputeDirty(t, { lineEnding }) }
+            ? {
+                ...t,
+                lineEnding,
+                isDirty: recomputeDirty(t, { lineEnding }),
+              }
             : t
         )
       );
       showToast(`换行符已切换为 ${lineEnding}（保存时写入）`, "info");
     },
-    [showToast]
+    [bumpTabRevision, showToast]
   );
 
   const handleConvertEncoding = useCallback(
     (encoding: EncodingId) => {
       const current = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       if (!current || current.encoding === encoding) return;
+      bumpTabRevision(current.id);
       setTabs((prev) =>
         prev.map((t) =>
           t.id === current.id
-            ? { ...t, encoding, isDirty: recomputeDirty(t, { encoding }) }
+            ? {
+                ...t,
+                encoding,
+                isDirty: recomputeDirty(t, { encoding }),
+              }
             : t
         )
       );
@@ -946,7 +1134,7 @@ export function App() {
         "info"
       );
     },
-    [showToast]
+    [bumpTabRevision, showToast]
   );
 
   const handleReinterpretEncoding = useCallback(
@@ -954,17 +1142,45 @@ export function App() {
       editorRef.current?.flushPendingContent();
       const current = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       if (!current || !current.path) return;
+      if (reinterpretingTabsRef.current.has(current.id)) return;
 
-      const liveContent =
+      const targetId = current.id;
+      const targetPath = current.path;
+      const startRevision = getTabRevision(targetId);
+      const startExternalVersion = current.externalVersion;
+      const startLiveContent =
         editorRef.current?.getActiveContent() ?? current.content;
       const isActuallyDirty =
-        current.isDirty || liveContent !== current.savedContent;
+        current.isDirty || startLiveContent !== current.savedContent;
 
+      reinterpretingTabsRef.current.add(targetId);
       try {
-        const payload = await reopenTextFileWithEncoding(current.path, encoding);
+        const payload = await reopenTextFileWithEncoding(targetPath, encoding);
+
+        // Re-verify tab state after async disk read (P2-04)
+        const afterReadTab = tabsRef.current.find((t) => t.id === targetId);
+        if (!afterReadTab) return;
+        const afterReadRevision = getTabRevision(targetId);
+        const afterReadLive =
+          targetId === activeTabIdRef.current
+            ? editorRef.current?.getActiveContent() ?? afterReadTab.content
+            : afterReadTab.content;
+
+        if (
+          afterReadTab.path !== targetPath ||
+          afterReadTab.externalVersion !== startExternalVersion
+        ) {
+          showToast("文档状态已变化，已取消重新解释编码，请重试", "warning");
+          return;
+        }
+
+        const editedDuringRead =
+          afterReadRevision !== startRevision ||
+          afterReadLive !== startLiveContent;
+
         const eol = normalizeLineEnding(payload.lineEnding);
         const reinterpreted: DocumentTab = {
-          ...current,
+          ...afterReadTab,
           content: payload.content,
           savedContent: payload.content,
           encoding,
@@ -975,15 +1191,19 @@ export function App() {
           isReadonly: payload.isReadonly,
           sizeBytes: payload.sizeBytes,
           savedSizeBytes: payload.sizeBytes,
+          savedContentHash: payload.contentHash,
           modifiedMs: payload.modifiedMs,
           hadDecodeErrors: payload.hadDecodeErrors,
           hasMixedLineEndings: payload.hasMixedLineEndings,
-          externalVersion: current.externalVersion + 1,
+          externalVersion: afterReadTab.externalVersion + 1,
         };
 
-        if (isActuallyDirty) {
+        if (isActuallyDirty || editedDuringRead) {
+          const reason = editedDuringRead
+            ? "重新解释编码期间您进行了新的编辑。"
+            : `“${afterReadTab.title}”有未保存的更改。`;
           const discard = await confirmDialog(
-            `“${current.title}”有未保存的更改。以 ${getEncodingLabel(encoding)} 重新解释会丢弃当前修改。\n\n选择“丢弃并重新解释”替换当前标签，或选择“新标签打开”保留未保存草稿。`,
+            `${reason}以 ${getEncodingLabel(encoding)} 重新解释会丢弃当前修改。\n\n选择“丢弃并重新解释”替换当前标签，或选择“新标签打开”保留未保存草稿。`,
             {
               title: "保护未保存的更改",
               okLabel: "丢弃并重新解释",
@@ -1001,17 +1221,37 @@ export function App() {
             showToast(`已在新标签以 ${getEncodingLabel(encoding)} 打开`, "success");
             return;
           }
+
+          // Re-verify again after confirmation dialog in case user closed or edited the tab
+          const afterConfirmTab = tabsRef.current.find((t) => t.id === targetId);
+          if (!afterConfirmTab) return;
+          const afterConfirmLive =
+            targetId === activeTabIdRef.current
+              ? editorRef.current?.getActiveContent() ?? afterConfirmTab.content
+              : afterConfirmTab.content;
+          if (
+            afterConfirmTab.path !== targetPath ||
+            afterConfirmTab.externalVersion !== startExternalVersion ||
+            getTabRevision(targetId) !== afterReadRevision ||
+            afterConfirmLive !== afterReadLive
+          ) {
+            showToast("确认期间文档已发生变化，已取消覆盖以保护您的修改", "warning");
+            return;
+          }
         }
 
+        bumpTabRevision(targetId);
         setTabs((prev) =>
-          prev.map((t) => (t.id === current.id ? reinterpreted : t))
+          prev.map((t) => (t.id === targetId ? reinterpreted : t))
         );
         showToast(`已使用 ${getEncodingLabel(encoding)} 重新解释文档`, "success");
       } catch (err) {
         showToast(extractErrorMessage(err, "重新解释编码失败"), "error");
+      } finally {
+        reinterpretingTabsRef.current.delete(targetId);
       }
     },
-    [showToast]
+    [bumpTabRevision, getTabRevision, showToast]
   );
 
   const handleChangeSyntax = useCallback((syntax: SyntaxId) => {
@@ -1190,10 +1430,17 @@ export function App() {
   const handleConfirmSave = async () => {
     if (!pendingClose || closingRef.current) return;
     if (pendingClose.type === "tab") {
-      const ok = await saveTabById(pendingClose.tabId);
+      const targetId = pendingClose.tabId;
+      const ok = await saveTabById(targetId);
       if (!ok) return;
+      const latest = tabsRef.current.find((t) => t.id === targetId);
+      if (latest && isTabDirtyLive(latest)) {
+        // User edited again while save was in flight: keep tab open to protect new edits
+        setPendingClose(null);
+        return;
+      }
       setPendingClose(null);
-      forceRemoveTab(pendingClose.tabId);
+      forceRemoveTab(targetId);
     } else {
       closingRef.current = true;
       try {
@@ -1263,6 +1510,8 @@ export function App() {
         sizeBytes: file.size,
         modifiedMs: null,
         savedSizeBytes: file.size,
+        savedContentHash: null,
+        revision: 0,
         hadDecodeErrors: false,
         hasMixedLineEndings: false,
         externalVersion: 0,

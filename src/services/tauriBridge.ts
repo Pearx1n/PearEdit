@@ -71,6 +71,7 @@ export async function saveTextFile(
       hadUnmappableChars: false,
       unmappableChars: [],
       modifiedMs: Date.now(),
+      contentHash: "",
     };
   }
   return invoke<SaveFileResult>("save_text_file", {
@@ -78,8 +79,10 @@ export async function saveTextFile(
     content,
     encoding,
     lineEnding,
+    expectedExists: options.expectedExists ?? false,
     expectedModifiedMs: options.expectedModifiedMs ?? null,
     expectedSizeBytes: options.expectedSizeBytes ?? null,
+    expectedContentHash: options.expectedContentHash ?? null,
     forceOverwrite: options.forceOverwrite ?? false,
     allowUnmappable: options.allowUnmappable ?? false,
   });

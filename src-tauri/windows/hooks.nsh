@@ -13,8 +13,21 @@
 !macroend
 
 !macro PearUnregisterExt EXT
+  ; Clear HKCU\Software\Classes\.${EXT} default value ONLY if it points to PearEdit's own ProgID
+  ClearErrors
+  ReadRegStr $0 SHCTX "Software\Classes\.${EXT}" ""
+  IfErrors PearSkipDef_${EXT}
+  StrCmp $0 "PearEdit.${EXT}" PearClearDef_${EXT}
+  StrCmp $0 "PearEdit.Document" PearClearDef_${EXT} PearSkipDef_${EXT}
+  PearClearDef_${EXT}:
+    DeleteRegValue SHCTX "Software\Classes\.${EXT}" ""
+  PearSkipDef_${EXT}:
+
   DeleteRegKey SHCTX "Software\Classes\PearEdit.${EXT}"
   DeleteRegValue SHCTX "Software\Classes\.${EXT}\OpenWithProgids" "PearEdit.${EXT}"
+  ; Remove empty parent subkeys only if no other application values/subkeys remain
+  DeleteRegKey /ifempty SHCTX "Software\Classes\.${EXT}\OpenWithProgids"
+  DeleteRegKey /ifempty SHCTX "Software\Classes\.${EXT}"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

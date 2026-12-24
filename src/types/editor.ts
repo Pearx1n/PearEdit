@@ -105,6 +105,8 @@ export interface DocumentTab {
   sizeBytes: number;
   modifiedMs: number | null;
   savedSizeBytes: number;
+  savedContentHash: string | null;
+  revision: number;
   hadDecodeErrors: boolean;
   hasMixedLineEndings: boolean;
   externalVersion: number;
@@ -139,6 +141,7 @@ export interface TextFilePayload {
   lineEnding: string;
   sizeBytes: number;
   modifiedMs: number | null;
+  contentHash: string;
   isLargeFile: boolean;
   isReadonly: boolean;
   hadDecodeErrors: boolean;
@@ -152,11 +155,14 @@ export interface SaveFileResult {
   hadUnmappableChars: boolean;
   unmappableChars: string[];
   modifiedMs: number | null;
+  contentHash: string;
 }
 
 export interface SaveTextFileOptions {
+  expectedExists?: boolean;
   expectedModifiedMs?: number | null;
   expectedSizeBytes?: number | null;
+  expectedContentHash?: string | null;
   forceOverwrite?: boolean;
   allowUnmappable?: boolean;
 }

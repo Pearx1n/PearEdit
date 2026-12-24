@@ -287,9 +287,12 @@ interface CachedTabEntry {
   scrollTop: number;
   scrollLeft: number;
   externalVersion: number;
+  docChars: number;
 }
 
 const MAX_CACHED_TABS = 8;
+const MAX_CACHED_CHARS = 8_000_000;
+const MAX_SINGLE_CACHE_CHARS = 4_000_000;
 
 export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
   function EditorCore(
@@ -349,11 +352,28 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
     const flushRef = useRef(flushPendingContent);
     flushRef.current = flushPendingContent;
 
+    const totalCachedChars = () => {
+      let sum = 0;
+      for (const entry of cacheRef.current.values()) {
+        sum += entry.docChars;
+      }
+      return sum;
+    };
+
     const pruneCache = (keepId: string) => {
-      while (cacheRef.current.size > MAX_CACHED_TABS) {
-        const oldest = cacheRef.current.keys().next().value as string | undefined;
-        if (!oldest || oldest === keepId) break;
-        cacheRef.current.delete(oldest);
+      let chars = totalCachedChars();
+      while (cacheRef.current.size > MAX_CACHED_TABS || chars > MAX_CACHED_CHARS) {
+        let evictedKey: string | undefined;
+        for (const key of cacheRef.current.keys()) {
+          if (key !== keepId) {
+            evictedKey = key;
+            break;
+          }
+        }
+        if (!evictedKey) break;
+        const removed = cacheRef.current.get(evictedKey);
+        cacheRef.current.delete(evictedKey);
+        if (removed) chars -= removed.docChars;
       }
     };
 
@@ -496,6 +516,7 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
         scrollTop: 0,
         scrollLeft: 0,
         externalVersion: tab.externalVersion,
+        docChars: initialState.doc.length,
       });
       onCursorChange(extractCursorInfo(initialState));
       view.focus();
@@ -505,6 +526,8 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
           window.clearTimeout(pendingSyncRef.current.timer);
           pendingSyncRef.current = null;
         }
+        cacheRef.current.clear();
+        closedTabIdsRef.current.clear();
         view.destroy();
         viewRef.current = null;
       };
@@ -522,18 +545,27 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
         if (!closedTabIdsRef.current.has(prevId)) {
           const existingPrev = cacheRef.current.get(prevId);
           cacheRef.current.delete(prevId);
-          cacheRef.current.set(prevId, {
-            state: view.state,
-            scrollTop: view.scrollDOM.scrollTop,
-            scrollLeft: view.scrollDOM.scrollLeft,
-            externalVersion: existingPrev?.externalVersion ?? 0,
-          });
+          const prevChars = view.state.doc.length;
+          // Skip caching CodeMirror EditorState trees for very large inactive files;
+          // raw content remains safely in React DocumentTab state so no unsaved edits are lost.
+          if (prevChars <= MAX_SINGLE_CACHE_CHARS) {
+            cacheRef.current.set(prevId, {
+              state: view.state,
+              scrollTop: view.scrollDOM.scrollTop,
+              scrollLeft: view.scrollDOM.scrollLeft,
+              externalVersion: existingPrev?.externalVersion ?? 0,
+              docChars: prevChars,
+            });
+          }
         }
         closedTabIdsRef.current.delete(tab.id);
         activeTabIdRef.current = tab.id;
 
         const cached = cacheRef.current.get(tab.id);
         if (cached && cached.externalVersion === tab.externalVersion) {
+          // Strict LRU promotion: move hit entry to most-recently-used position
+          cacheRef.current.delete(tab.id);
+          cacheRef.current.set(tab.id, cached);
           view.setState(cached.state);
           requestAnimationFrame(() => {
             if (viewRef.current && activeTabIdRef.current === tab.id) {
@@ -543,11 +575,13 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
           });
         } else {
           const fresh = createTabState(tab, preferences, isDark);
+          cacheRef.current.delete(tab.id);
           cacheRef.current.set(tab.id, {
             state: fresh,
             scrollTop: 0,
             scrollLeft: 0,
             externalVersion: tab.externalVersion,
+            docChars: fresh.doc.length,
           });
           view.setState(fresh);
         }
@@ -557,13 +591,16 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
         const cached = cacheRef.current.get(tab.id);
         if (cached && cached.externalVersion !== tab.externalVersion) {
           const fresh = createTabState(tab, preferences, isDark);
+          cacheRef.current.delete(tab.id);
           cacheRef.current.set(tab.id, {
             state: fresh,
             scrollTop: 0,
             scrollLeft: 0,
             externalVersion: tab.externalVersion,
+            docChars: fresh.doc.length,
           });
           view.setState(fresh);
+          pruneCache(tab.id);
           onCursorChange(extractCursorInfo(fresh));
         }
       }

@@ -169,14 +169,18 @@ fn save_text_file(
     content: String,
     encoding: String,
     line_ending: String,
+    expected_exists: bool,
     expected_modified_ms: Option<u64>,
     expected_size_bytes: Option<u64>,
+    expected_content_hash: Option<String>,
     force_overwrite: bool,
     allow_unmappable: bool,
 ) -> Result<SaveFileResult, String> {
     let options = SaveOptions {
+        expected_exists,
         expected_modified_ms,
         expected_size_bytes,
+        expected_content_hash,
         force_overwrite,
         allow_unmappable,
     };
