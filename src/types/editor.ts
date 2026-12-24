@@ -166,3 +166,28 @@ export interface ToastMessage {
   text: string;
   tone: "info" | "success" | "warning" | "error";
 }
+
+export interface ExtensionAssocStatus {
+  ext: string;
+  group: "plain" | "config" | "script" | "web" | "code" | string;
+  description: string;
+  registered: boolean;
+  isDefault: boolean;
+  hasUserChoiceLock: boolean;
+  currentHandler: string | null;
+}
+
+export interface FileAssociationsOverview {
+  isWindows: boolean;
+  exePath: string;
+  hasPerExtIcons: boolean;
+  isAppRegistered: boolean;
+  items: ExtensionAssocStatus[];
+}
+
+export interface AssocActionResult {
+  updatedCount: number;
+  directDefaultCount: number;
+  needsSystemSettingsCount: number;
+  overview: FileAssociationsOverview;
+}

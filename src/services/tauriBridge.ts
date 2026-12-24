@@ -7,7 +7,9 @@ import {
   save as saveDialog,
 } from "@tauri-apps/plugin-dialog";
 import {
+  AssocActionResult,
   EncodingId,
+  FileAssociationsOverview,
   LineEnding,
   SaveFileResult,
   SaveTextFileOptions,
@@ -118,6 +120,42 @@ export async function revealInExplorer(path: string): Promise<void> {
 export async function openDirectoryInExplorer(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_directory_in_explorer", { path });
+}
+
+export async function getFileAssociationsStatus(): Promise<FileAssociationsOverview> {
+  if (!isTauriRuntime()) {
+    return {
+      isWindows: false,
+      exePath: "",
+      hasPerExtIcons: false,
+      isAppRegistered: false,
+      items: [],
+    };
+  }
+  return invoke<FileAssociationsOverview>("get_file_associations_status");
+}
+
+export async function registerFileAssociations(
+  extensions: string[]
+): Promise<AssocActionResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("仅桌面端支持设置文件默认打开方式。");
+  }
+  return invoke<AssocActionResult>("register_file_associations", { extensions });
+}
+
+export async function unregisterFileAssociations(
+  extensions: string[]
+): Promise<AssocActionResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("仅桌面端支持取消文件关联。");
+  }
+  return invoke<AssocActionResult>("unregister_file_associations", { extensions });
+}
+
+export async function openWindowsDefaultAppsSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("open_windows_default_apps_settings");
 }
 
 export async function copyTextToClipboard(text: string): Promise<void> {

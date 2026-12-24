@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PearEdit",
   "mainBinaryName": "PearEdit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.pearedit.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -43,16 +43,27 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "icons/file-icon.ico": "file-icon.ico"
+      "icons/file-icon.ico": "file-icon.ico",
+      "icons/file-icons/": "file-icons/"
     },
     "fileAssociations": [
-      {
-        "ext": ["txt", "text", "log", "md", "markdown", "conf", "ini", "cfg", "json", "yaml", "yml", "toml", "xml", "csv", "sh", "bat", "ps1"],
-        "name": "PearEdit.Document",
-        "description": "梨简文本文档",
-        "role": "Editor",
-        "mimeType": "text/plain"
-      }
+      { "ext": ["txt"], "name": "PearEdit.txt", "description": "PearEdit 文本文档", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["text"], "name": "PearEdit.text", "description": "PearEdit 文本文档", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["log"], "name": "PearEdit.log", "description": "PearEdit 日志文件", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["md"], "name": "PearEdit.md", "description": "PearEdit Markdown 文档", "role": "Editor", "mimeType": "text/markdown" },
+      { "ext": ["markdown"], "name": "PearEdit.markdown", "description": "PearEdit Markdown 文档", "role": "Editor", "mimeType": "text/markdown" },
+      { "ext": ["conf"], "name": "PearEdit.conf", "description": "PearEdit 配置文件", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["ini"], "name": "PearEdit.ini", "description": "PearEdit INI 配置", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["cfg"], "name": "PearEdit.cfg", "description": "PearEdit 配置文件", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["json"], "name": "PearEdit.json", "description": "PearEdit JSON 文件", "role": "Editor", "mimeType": "application/json" },
+      { "ext": ["yaml"], "name": "PearEdit.yaml", "description": "PearEdit YAML 文件", "role": "Editor", "mimeType": "text/yaml" },
+      { "ext": ["yml"], "name": "PearEdit.yml", "description": "PearEdit YAML 文件", "role": "Editor", "mimeType": "text/yaml" },
+      { "ext": ["toml"], "name": "PearEdit.toml", "description": "PearEdit TOML 配置", "role": "Editor", "mimeType": "application/toml" },
+      { "ext": ["xml"], "name": "PearEdit.xml", "description": "PearEdit XML 文档", "role": "Editor", "mimeType": "application/xml" },
+      { "ext": ["csv"], "name": "PearEdit.csv", "description": "PearEdit CSV 表格文本", "role": "Editor", "mimeType": "text/csv" },
+      { "ext": ["sh"], "name": "PearEdit.sh", "description": "PearEdit Shell 脚本", "role": "Editor", "mimeType": "text/x-shellscript" },
+      { "ext": ["bat"], "name": "PearEdit.bat", "description": "PearEdit 批处理脚本", "role": "Editor", "mimeType": "text/plain" },
+      { "ext": ["ps1"], "name": "PearEdit.ps1", "description": "PearEdit PowerShell 脚本", "role": "Editor", "mimeType": "text/plain" }
     ],
     "windows": {
       "webviewInstallMode": {

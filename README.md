@@ -9,7 +9,7 @@
 极简纯文本编辑器。克制、轻盈、专注、原生。
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.0.0-16A34A?style=flat-square" alt="Version v1.0.0" />
+  <img src="https://img.shields.io/badge/Version-v1.0.1-16A34A?style=flat-square" alt="Version v1.0.1" />
   <img src="https://img.shields.io/badge/Core-Tauri%202.0%20%2B%20Rust-orange?style=flat-square" alt="Tauri 2.0 + Rust" />
   <img src="https://img.shields.io/badge/Editor-CodeMirror%206-blueviolet?style=flat-square" alt="CodeMirror 6" />
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
@@ -49,9 +49,9 @@
 
 标题栏下方轻量路径导航条。点击任意父级目录直达 Windows 资源管理器，点击文件名高亮定位，右键复制完整路径。写 Markdown 时，右侧实时显示当前所处标题章节。
 
-### 偏好设置。分区，实时预览。
+### 偏好设置。分区，实时预览，一键默认。
 
-`Ctrl+,` 打开独立多标签设置：外观与排版、编辑体验、格式与编码、快捷键与关于。行高字号实时预览，默认编码、换行符、保存清理规则一次定好。
+`Ctrl+,` 打开独立多标签设置：外观与排版、编辑体验、格式与编码、**默认打开方式**、快捷键与关于。行高字号实时预览，默认编码与保存清理规则一次定好，还能在「默认打开方式」中按分类一键注册文件关联与 65 套专属格式图标，并直达 Windows 默认应用设置。
 
 <p align="center">
   <img src="docs/screenshots/settings.png" width="760" alt="梨简偏好设置 — 四分区与实时排版预览" />
@@ -97,11 +97,19 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
   <img src="docs/screenshots/find.png" width="760" alt="梨简深色模式 — GBK 编码与浮动查找全部结果" />
 </p>
 
+### 专属文件图标。65 套格式，一眼分辨。
+
+内置与软件图标完全同源的 **65 套极简文件图标**（覆盖全部 63 种语法扩展名 + `makefile` + 通用兜底 `file`，每套均含 16–256px 7 档多分辨率 `.ico`），在资源管理器中清爽统一、一目了然。
+
+<p align="center">
+  <img src="docs/images/file-icons-overview.png" width="760" alt="梨简 PearEdit 65 套专属格式文件图标总览" />
+</p>
+
 ## 技术规格
 
 | 项目 | 规格 |
 | --- | --- |
-| 当前版本 | v1.0.0 |
+| 当前版本 | v1.0.1 |
 | 核心架构 | Tauri 2.0 + Rust + React / TypeScript |
 | 编辑引擎 | CodeMirror 6 |
 | 支持平台 | Windows 11（Mica）；Win10 实色降级 |
@@ -109,15 +117,15 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
 | 语法高亮 | 23 种，按需异步分包 |
 | 大文件 | >10 MB 极速模式；>100 MB 安全拦截 |
 | 数据保护 | 原子写入 · 外部冲突检测 · 不可映射拦截 · 崩溃恢复 |
-| 文件关联 | `.txt` / `.md` / `.log` / `.ini` / `.conf` / `.json` / `.yaml` 等（含专属文档图标） |
+| 文件关联 | 63 种扩展名专属图标注册 · 设置内置「默认打开方式」管理 |
 | 开源协议 | MIT |
 
 ## 下载与安装
 
-**[前往 GitHub Releases 下载 v1.0.0](../../releases/latest)**
+**[前往 GitHub Releases 下载 v1.0.1](../../releases/latest)**
 
-- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.0.0-x64.exe`（免管理员权限，自动注册常见纯文本文件关联与梨简专属文档图标）
-- **单文件便携版**：`PearEdit-Win11-Portable-v1.0.0-x64.exe`（免安装，双击即用）
+- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.0.1-x64.exe`（免管理员权限，内置 65 套专属格式图标并自动注册常用文本关联）
+- **单文件便携版**：`PearEdit-Win11-Portable-v1.0.1-x64.exe`（免安装，双击即用，同样支持在设置中注册默认打开方式）
 
 需要 Windows WebView2 Runtime（Windows 11 系统内置）。
 

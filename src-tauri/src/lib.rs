@@ -1,6 +1,8 @@
+mod file_assoc;
 mod file_io;
 pub mod job;
 
+use file_assoc::{AssocActionResult, FileAssociationsOverview};
 use file_io::{SaveFileResult, SaveOptions, TextFilePayload};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -239,6 +241,26 @@ fn open_directory_in_explorer(path: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn get_file_associations_status() -> Result<FileAssociationsOverview, String> {
+    file_assoc::get_overview()
+}
+
+#[tauri::command]
+fn register_file_associations(extensions: Vec<String>) -> Result<AssocActionResult, String> {
+    file_assoc::register_extensions(extensions)
+}
+
+#[tauri::command]
+fn unregister_file_associations(extensions: Vec<String>) -> Result<AssocActionResult, String> {
+    file_assoc::unregister_extensions(extensions)
+}
+
+#[tauri::command]
+fn open_windows_default_apps_settings() -> Result<(), String> {
+    file_assoc::open_system_default_apps()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -286,6 +308,10 @@ pub fn run() {
             set_dirty_state,
             reveal_in_explorer,
             open_directory_in_explorer,
+            get_file_associations_status,
+            register_file_associations,
+            unregister_file_associations,
+            open_windows_default_apps_settings,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

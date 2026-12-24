@@ -1,10 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Check,
+  ExternalLink,
+  FileCheck2,
   FileCode2,
   Keyboard,
+  Loader2,
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Sun,
@@ -14,9 +19,18 @@ import {
   ENCODING_OPTIONS,
   EditorPreferences,
   EncodingId,
+  ExtensionAssocStatus,
+  FileAssociationsOverview,
   LineEnding,
   ThemeMode,
 } from "../types/editor";
+import {
+  getFileAssociationsStatus,
+  isTauriRuntime,
+  openWindowsDefaultAppsSettings,
+  registerFileAssociations,
+  unregisterFileAssociations,
+} from "../services/tauriBridge";
 
 interface PreferencesModalProps {
   isOpen: boolean;
@@ -27,7 +41,35 @@ interface PreferencesModalProps {
   onClose: () => void;
 }
 
-type PrefTab = "appearance" | "editing" | "format" | "shortcuts";
+type PrefTab = "appearance" | "editing" | "format" | "associations" | "shortcuts";
+
+const RECOMMENDED_TEXT_EXTS = [
+  "txt",
+  "text",
+  "log",
+  "md",
+  "markdown",
+  "conf",
+  "ini",
+  "cfg",
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "xml",
+  "csv",
+  "sh",
+  "bat",
+  "ps1",
+];
+
+const ASSOC_GROUPS: { id: string; label: string; hint: string }[] = [
+  { id: "plain", label: "常用文本与笔记", hint: "纯文本、日志、表格与 Markdown" },
+  { id: "config", label: "配置文件与数据", hint: "JSON、YAML、INI、TOML、XML" },
+  { id: "script", label: "脚本与终端", hint: "Shell、PowerShell、批处理、SQL" },
+  { id: "web", label: "前端与标记", hint: "HTML、CSS、JS/TS、SVG、XAML" },
+  { id: "code", label: "编程语言源码", hint: "Python、Rust、C/C++、Java、Go 等" },
+];
 
 const SHORTCUT_GROUPS: { group: string; items: [string, string][] }[] = [
   {
@@ -71,6 +113,38 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<PrefTab>("appearance");
+  const [assocOverview, setAssocOverview] = useState<FileAssociationsOverview | null>(null);
+  const [assocLoading, setAssocLoading] = useState(false);
+  const [assocBusy, setAssocBusy] = useState(false);
+  const [assocNotice, setAssocNotice] = useState<{
+    tone: "info" | "success" | "error";
+    text: string;
+  } | null>(null);
+
+  const loadAssociations = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      setAssocOverview({
+        isWindows: false,
+        exePath: "",
+        hasPerExtIcons: false,
+        isAppRegistered: false,
+        items: [],
+      });
+      return;
+    }
+    setAssocLoading(true);
+    try {
+      const data = await getFileAssociationsStatus();
+      setAssocOverview(data);
+    } catch (err) {
+      setAssocNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setAssocLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,12 +158,106 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [isOpen, onClose]);
 
+  useEffect(() => {
+    if (isOpen && activeTab === "associations") {
+      void loadAssociations();
+    }
+  }, [isOpen, activeTab, loadAssociations]);
+
+  const assocStats = useMemo(() => {
+    const items = assocOverview?.items ?? [];
+    const total = items.length;
+    const registered = items.filter((i) => i.registered).length;
+    const defaults = items.filter((i) => i.isDefault).length;
+    return { total, registered, defaults };
+  }, [assocOverview]);
+
+  const handleRegisterExts = useCallback(async (exts: string[], label?: string) => {
+    if (exts.length === 0) return;
+    setAssocBusy(true);
+    setAssocNotice(null);
+    try {
+      const res = await registerFileAssociations(exts);
+      setAssocOverview(res.overview);
+      if (res.needsSystemSettingsCount > 0) {
+        setAssocNotice({
+          tone: "info",
+          text: `${label ?? `已注册 ${res.updatedCount} 种格式`}：其中 ${res.directDefaultCount} 种已直接设为默认；${res.needsSystemSettingsCount} 种受 Windows 11 系统保护，请点击「打开 Windows 默认应用设置」一键切换为梨简。`,
+        });
+      } else {
+        setAssocNotice({
+          tone: "success",
+          text: `${label ?? `已为 ${res.updatedCount} 种格式完成注册`}，专属文件图标与默认打开方式已生效。`,
+        });
+      }
+    } catch (err) {
+      setAssocNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setAssocBusy(false);
+    }
+  }, []);
+
+  const handleUnregisterExts = useCallback(async (exts: string[], label?: string) => {
+    if (exts.length === 0) return;
+    setAssocBusy(true);
+    setAssocNotice(null);
+    try {
+      const res = await unregisterFileAssociations(exts);
+      setAssocOverview(res.overview);
+      setAssocNotice({
+        tone: "info",
+        text: label ?? `已取消 ${res.updatedCount} 种格式的文件关联与图标注册。`,
+      });
+    } catch (err) {
+      setAssocNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setAssocBusy(false);
+    }
+  }, []);
+
+  const handleToggleExt = useCallback(
+    async (item: ExtensionAssocStatus) => {
+      if (assocBusy) return;
+      if (item.registered) {
+        await handleUnregisterExts([item.ext], `已取消 .${item.ext} 关联`);
+      } else {
+        await handleRegisterExts([item.ext], `已注册 .${item.ext}`);
+      }
+    },
+    [assocBusy, handleRegisterExts, handleUnregisterExts]
+  );
+
+  const handleOpenSystemDefaultApps = useCallback(async () => {
+    setAssocBusy(true);
+    try {
+      await openWindowsDefaultAppsSettings();
+      setAssocNotice({
+        tone: "info",
+        text: "已打开 Windows 默认应用设置。修改完成后点击右上角「刷新」即可查看最新状态。",
+      });
+    } catch (err) {
+      setAssocNotice({
+        tone: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setAssocBusy(false);
+    }
+  }, []);
+
   if (!isOpen) return null;
 
   const navItems: { id: PrefTab; label: string; icon: React.ReactNode }[] = [
     { id: "appearance", label: "外观与排版", icon: <Palette className="h-4 w-4" /> },
     { id: "editing", label: "编辑体验", icon: <Sliders className="h-4 w-4" /> },
     { id: "format", label: "格式与编码", icon: <FileCode2 className="h-4 w-4" /> },
+    { id: "associations", label: "默认打开方式", icon: <FileCheck2 className="h-4 w-4" /> },
     { id: "shortcuts", label: "快捷键与关于", icon: <Keyboard className="h-4 w-4" /> },
   ];
 
@@ -114,10 +282,10 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="pear-popover flex h-[488px] w-[660px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-48px)] overflow-hidden rounded-2xl text-[12.5px]"
+        className="pear-popover flex h-[520px] w-[700px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-48px)] overflow-hidden rounded-2xl text-[12.5px]"
       >
         {/* Left Category Sidebar */}
-        <aside className="flex w-[176px] shrink-0 flex-col justify-between border-r border-black/[0.07] bg-black/[0.025] p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
+        <aside className="flex w-[180px] shrink-0 flex-col justify-between border-r border-black/[0.07] bg-black/[0.025] p-3 dark:border-white/[0.08] dark:bg-white/[0.02]">
           <div>
             <div className="mb-3 px-2.5 pt-1">
               <div className="text-[13px] font-semibold tracking-tight text-[#1d1d1f] dark:text-[#f5f5f7]">
@@ -438,6 +606,243 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
               </div>
             )}
 
+            {activeTab === "associations" && (
+              <div className="space-y-4">
+                {!isTauriRuntime() ? (
+                  <div className="rounded-xl border border-black/[0.08] bg-black/[0.02] p-4 text-[12px] text-[#6e6e73] dark:border-white/[0.08] dark:bg-white/[0.025] dark:text-[#a1a1aa]">
+                    请在 Windows 桌面端运行梨简 PearEdit 以配置系统默认打开方式与文件图标关联。
+                  </div>
+                ) : (
+                  <>
+                    {/* Summary & Primary Actions Card */}
+                    <div className="rounded-xl border border-black/[0.07] bg-black/[0.02] p-3.5 dark:border-white/[0.08] dark:bg-white/[0.025]">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[13px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+                              设为 Windows 默认文本编辑器
+                            </span>
+                            {assocOverview?.hasPerExtIcons ? (
+                              <span className="rounded-full bg-[#10B981]/12 px-2 py-0.5 text-[10px] font-medium text-[#059669] dark:bg-[#10B981]/20 dark:text-[#34D399]">
+                                65 套专属格式图标就绪
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10px] text-[#6e6e73] dark:bg-white/[0.1] dark:text-[#a1a1aa]">
+                                便携版模式（使用应用图标）
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-[#6e6e73] dark:text-[#98989f]">
+                            免管理员权限（仅当前用户生效）。当前已设为默认{" "}
+                            <strong className="font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+                              {assocStats.defaults}
+                            </strong>{" "}
+                            种，已注册关联{" "}
+                            <strong className="font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+                              {assocStats.registered} / {assocStats.total}
+                            </strong>{" "}
+                            种。
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void loadAssociations()}
+                          disabled={assocLoading || assocBusy}
+                          title="刷新系统默认关联状态"
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-black/[0.08] text-[#6e6e73] transition-colors hover:bg-black/[0.05] hover:text-[#1d1d1f] disabled:opacity-50 dark:border-white/[0.1] dark:text-[#a1a1aa] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${assocLoading ? "animate-spin" : ""}`}
+                          />
+                        </button>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={assocBusy}
+                          onClick={() => void handleOpenSystemDefaultApps()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#007AFF] px-3 py-1.5 text-[11.5px] font-medium text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50 dark:bg-[#0A84FF]"
+                        >
+                          {assocBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          )}
+                          打开 Windows 默认应用设置
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={assocBusy}
+                          onClick={() =>
+                            void handleRegisterExts(
+                              RECOMMENDED_TEXT_EXTS,
+                              "已一键注册 17 种常用文本与配置格式"
+                            )
+                          }
+                          className="rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#1d1d1f] transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f2f2f7] dark:hover:bg-[#3a3a3c]"
+                        >
+                          注册常用文本 (17)
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={assocBusy || !assocOverview}
+                          onClick={() =>
+                            void handleRegisterExts(
+                              (assocOverview?.items ?? []).map((i) => i.ext),
+                              "已注册全部 63 种支持格式"
+                            )
+                          }
+                          className="rounded-lg border border-black/[0.08] px-2.5 py-1.5 text-[11.5px] text-[#48484a] transition-colors hover:bg-black/[0.05] disabled:opacity-50 dark:border-white/[0.1] dark:text-[#c7c7cc] dark:hover:bg-white/[0.07]"
+                        >
+                          全部注册 (63)
+                        </button>
+
+                        {assocStats.registered > 0 && (
+                          <button
+                            type="button"
+                            disabled={assocBusy || !assocOverview}
+                            onClick={() =>
+                              void handleUnregisterExts(
+                                (assocOverview?.items ?? [])
+                                  .filter((i) => i.registered)
+                                  .map((i) => i.ext),
+                                "已取消全部梨简文件关联"
+                              )
+                            }
+                            className="rounded-lg px-2 py-1.5 text-[11.5px] text-[#8e8e93] transition-colors hover:bg-red-500/10 hover:text-red-600 disabled:opacity-50 dark:hover:text-red-400"
+                          >
+                            全部取消
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="mt-2.5 flex items-center gap-3 text-[10.5px] text-[#8e8e93]">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+                          已设为系统默认
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-2 w-2 rounded-full bg-[#007AFF] dark:bg-[#0A84FF]" />
+                          已注册（右键「打开方式」与系统默认应用可选）
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-2 w-2 rounded-full bg-black/20 dark:bg-white/25" />
+                          未注册
+                        </span>
+                      </div>
+                    </div>
+
+                    {assocNotice && (
+                      <div
+                        className={[
+                          "rounded-xl border px-3.5 py-2.5 text-[11.5px] leading-relaxed",
+                          assocNotice.tone === "success"
+                            ? "border-[#10B981]/30 bg-[#10B981]/10 text-[#065F46] dark:text-[#6EE7B7]"
+                            : assocNotice.tone === "error"
+                              ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
+                              : "border-[#007AFF]/25 bg-[#007AFF]/8 text-[#1d4ed8] dark:border-[#0A84FF]/30 dark:bg-[#0A84FF]/15 dark:text-[#93C5FD]",
+                        ].join(" ")}
+                      >
+                        {assocNotice.text}
+                      </div>
+                    )}
+
+                    {/* Grouped Extensions */}
+                    <div className="space-y-3">
+                      {ASSOC_GROUPS.map((grp) => {
+                        const grpItems = (assocOverview?.items ?? []).filter(
+                          (i) => i.group === grp.id
+                        );
+                        if (grpItems.length === 0) return null;
+                        const grpRegCount = grpItems.filter((i) => i.registered).length;
+                        const grpDefCount = grpItems.filter((i) => i.isDefault).length;
+                        const allRegistered = grpRegCount === grpItems.length;
+
+                        return (
+                          <div
+                            key={grp.id}
+                            className="rounded-xl border border-black/[0.06] bg-black/[0.015] p-3 dark:border-white/[0.08] dark:bg-white/[0.02]"
+                          >
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <div>
+                                <span className="text-[12px] font-medium text-[#1d1d1f] dark:text-[#e5e5ea]">
+                                  {grp.label}
+                                </span>
+                                <span className="ml-2 text-[10.5px] text-[#8e8e93]">
+                                  默认 {grpDefCount} · 已注册 {grpRegCount}/{grpItems.length}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={assocBusy}
+                                onClick={() =>
+                                  allRegistered
+                                    ? void handleUnregisterExts(
+                                        grpItems.map((i) => i.ext),
+                                        `已取消「${grp.label}」全部 ${grpItems.length} 种关联`
+                                      )
+                                    : void handleRegisterExts(
+                                        grpItems.map((i) => i.ext),
+                                        `已注册「${grp.label}」全部 ${grpItems.length} 种格式`
+                                      )
+                                }
+                                className="rounded-md px-2 py-0.5 text-[11px] text-[#007AFF] transition-colors hover:bg-[#007AFF]/10 disabled:opacity-50 dark:text-[#0A84FF] dark:hover:bg-[#0A84FF]/15"
+                              >
+                                {allRegistered ? "取消本组" : "整组注册"}
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                              {grpItems.map((item) => {
+                                const stateClass = item.isDefault
+                                  ? "border-[#10B981]/45 bg-[#10B981]/12 text-[#047857] dark:border-[#34D399]/40 dark:bg-[#10B981]/18 dark:text-[#6EE7B7]"
+                                  : item.registered
+                                    ? "border-[#007AFF]/35 bg-[#007AFF]/10 text-[#0066D6] dark:border-[#0A84FF]/40 dark:bg-[#0A84FF]/16 dark:text-[#60A5FA]"
+                                    : "border-black/[0.08] bg-white/70 text-[#48484a] hover:border-black/[0.18] dark:border-white/[0.09] dark:bg-white/[0.04] dark:text-[#c7c7cc] dark:hover:border-white/[0.2]";
+
+                                const statusTip = item.isDefault
+                                  ? "当前系统默认打开方式：梨简 PearEdit（点击取消关联）"
+                                  : item.registered
+                                    ? item.hasUserChoiceLock
+                                      ? `已注册专属图标；当前默认由 ${item.currentHandler ?? "其他应用"} 锁定，可在 Windows 默认应用设置中切换（点击取消关联）`
+                                      : "已注册至打开方式（点击取消关联）"
+                                    : "未注册（点击立即注册梨简关联与专属图标）";
+
+                                return (
+                                  <button
+                                    key={item.ext}
+                                    type="button"
+                                    disabled={assocBusy}
+                                    onClick={() => void handleToggleExt(item)}
+                                    title={`.${item.ext} · ${item.description}\n${statusTip}`}
+                                    className={[
+                                      "inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition-colors disabled:opacity-50",
+                                      stateClass,
+                                    ].join(" ")}
+                                  >
+                                    {item.isDefault ? (
+                                      <Check className="h-3 w-3 shrink-0" />
+                                    ) : item.registered ? (
+                                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#007AFF] dark:bg-[#0A84FF]" />
+                                    ) : null}
+                                    <span>.{item.ext}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {activeTab === "shortcuts" && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between rounded-xl border border-black/[0.07] bg-black/[0.02] px-4 py-3 dark:border-white/[0.08] dark:bg-white/[0.025]">
@@ -458,7 +863,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                   </div>
                   <div className="text-right">
                     <span className="inline-block rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]">
-                      v1.0.0
+                      v1.0.1
                     </span>
                     <div className="mt-1 text-[10px] text-[#8e8e93]">MIT License</div>
                   </div>

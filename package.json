@@ -1,7 +1,7 @@
 {
   "name": "pearedit",
   "private": false,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "梨简 PearEdit — 极简纯文本编辑器 | 克制、轻盈、专注、原生",
   "license": "MIT",
   "type": "module",
