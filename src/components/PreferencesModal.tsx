@@ -869,7 +869,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                   </div>
                   <div className="text-right">
                     <span className="inline-block rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]">
-                      v1.0.1
+                      v1.0.2
                     </span>
                     <div className="mt-1 text-[10px] text-[#8e8e93]">MIT License</div>
                   </div>

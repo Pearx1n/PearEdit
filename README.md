@@ -9,7 +9,7 @@
 极简纯文本编辑器。克制、轻盈、专注、原生。
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.0.1-16A34A?style=flat-square" alt="Version v1.0.1" />
+  <img src="https://img.shields.io/badge/Version-v1.0.2-16A34A?style=flat-square" alt="Version v1.0.2" />
   <img src="https://img.shields.io/badge/Core-Tauri%202.0%20%2B%20Rust-orange?style=flat-square" alt="Tauri 2.0 + Rust" />
   <img src="https://img.shields.io/badge/Editor-CodeMirror%206-blueviolet?style=flat-square" alt="CodeMirror 6" />
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
@@ -73,8 +73,8 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
 
 ### 保存，三重保护。
 
-- **原子写入。** 同目录临时文件 → `fsync` → 原子替换。崩溃或磁盘满，原文件完好。
-- **外部冲突检测。** 文件被其他程序改过，保存前提醒，绝不静默覆盖。
+- **原子写入。** 同目录独占临时文件 → `fsync` → Windows 内核 `ReplaceFileW` 原子替换（保留原文件 NTFS ACL/权限）。崩溃或磁盘满，原文件完好。
+- **外部冲突检测。** 结合修改时间、大小与 SHA-256 内容指纹检测外部修改或外部删除，绝不静默覆盖。
 - **不可映射拦截。** GBK 保存 Emoji 这类存不下的字符，写盘前检测，未确认不破坏原文件。
 
 二进制文件与 100 MB 以上超大文件自动拦截。意外退出后，未保存文档可恢复。单实例多文件打开，Win32 Job Object 托管，零孤儿 WebView2 进程。
@@ -97,19 +97,19 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
   <img src="docs/screenshots/find.png" width="760" alt="梨简深色模式 — GBK 编码与浮动查找全部结果" />
 </p>
 
-### 专属文件图标。65 套格式，一眼分辨。
+### 专属文件图标。65 套分尺寸响应式设计，大小都清晰。
 
-内置与软件图标完全同源的 **65 套极简文件图标**（覆盖全部 63 种语法扩展名 + `makefile` + 通用兜底 `file`，每套均含 16–256px 7 档多分辨率 `.ico`），在资源管理器中清爽统一、一目了然。
+内置与软件图标完全同源的 **65 套分尺寸响应式文件图标**（覆盖全部 63 种语法扩展名 + `makefile` + 通用兜底 `file`，每套均含 16–256px 7 档多分辨率 `.ico`）：16/32px 小尺寸仅保留高对比度黑梨主体，64px 及以上大尺寸自动切换为大字号粗体小写格式标识（长名精简为 `prop` / `docker` / `make` / `md`），在资源管理器各种视图下都清爽易读。
 
 <p align="center">
-  <img src="docs/images/file-icons-overview.png" width="760" alt="梨简 PearEdit 65 套专属格式文件图标总览" />
+  <img src="docs/images/file-icons-overview.png" width="760" alt="梨简 PearEdit 65 套分尺寸响应式文件图标总览" />
 </p>
 
 ## 技术规格
 
 | 项目 | 规格 |
 | --- | --- |
-| 当前版本 | v1.0.1 |
+| 当前版本 | v1.0.2 |
 | 核心架构 | Tauri 2.0 + Rust + React / TypeScript |
 | 编辑引擎 | CodeMirror 6 |
 | 支持平台 | Windows 11（Mica）；Win10 实色降级 |
@@ -122,10 +122,10 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
 
 ## 下载与安装
 
-**[前往 GitHub Releases 下载 v1.0.1](../../releases/latest)**
+**[前往 GitHub Releases 下载 v1.0.2](../../releases/latest)**
 
-- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.0.1-x64.exe`（免管理员权限，内置 65 套专属格式图标并自动注册常用文本关联）
-- **单文件便携版**：`PearEdit-Win11-Portable-v1.0.1-x64.exe`（免安装，双击即用，同样支持在设置中注册默认打开方式）
+- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.0.2-x64.exe`（免管理员权限，内置 65 套分尺寸专属格式图标并自动注册常用文本关联）
+- **单文件便携版**：`PearEdit-Win11-Portable-v1.0.2-x64.exe`（免安装，双击即用，同样支持在设置中注册默认打开方式）
 
 需要 Windows WebView2 Runtime（Windows 11 系统内置）。
 
