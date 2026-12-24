@@ -59,14 +59,28 @@ pub fn guard_path(path: &Path, for_write: bool) -> Result<PathBuf, String> {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        let resolved_parent = if parent.exists() {
-            parent
+        let mut existing_ancestor = parent.to_path_buf();
+        let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
+        while !existing_ancestor.exists() {
+            if let Some(name) = existing_ancestor.file_name() {
+                tail_parts.push(name.to_os_string());
+            }
+            match existing_ancestor.parent() {
+                Some(p) if !p.as_os_str().is_empty() => existing_ancestor = p.to_path_buf(),
+                _ => break,
+            }
+        }
+        let mut resolved = if existing_ancestor.exists() {
+            existing_ancestor
                 .canonicalize()
                 .map_err(|e| format!("无法访问目标目录 \"{}\": {e}", parent.display()))?
         } else {
-            parent.to_path_buf()
+            existing_ancestor
         };
-        resolved_parent.join(path.file_name().unwrap_or_default())
+        for part in tail_parts.into_iter().rev() {
+            resolved.push(part);
+        }
+        resolved.join(path.file_name().unwrap_or_default())
     } else {
         path.canonicalize()
             .map_err(|e| format!("无法读取文件 \"{}\": {e}", path.display()))?
@@ -582,7 +596,28 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::set_permissions(&tmp_path, meta.permissions());
     }
 
-    if let Err(e) = fs::rename(&tmp_path, path) {
+    // Retry rename briefly on Windows to tolerate transient Defender/indexer sharing locks
+    let mut last_err = None;
+    for delay_ms in [0u64, 15, 40, 80] {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                let transient = matches!(e.raw_os_error(), Some(5) | Some(32))
+                    || e.kind() == std::io::ErrorKind::PermissionDenied;
+                last_err = Some(e);
+                if !transient {
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(e) = last_err {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("无法保存文件 \"{}\": {e}", path.display()));
     }

@@ -139,7 +139,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     } catch (err) {
       setAssocNotice({
         tone: "error",
-        text: err instanceof Error ? err.message : String(err),
+        text: typeof err === "string" ? err : err instanceof Error ? err.message : String(err),
       });
     } finally {
       setAssocLoading(false);
@@ -193,7 +193,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     } catch (err) {
       setAssocNotice({
         tone: "error",
-        text: err instanceof Error ? err.message : String(err),
+        text: typeof err === "string" ? err : err instanceof Error ? err.message : String(err),
       });
     } finally {
       setAssocBusy(false);
@@ -214,7 +214,7 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     } catch (err) {
       setAssocNotice({
         tone: "error",
-        text: err instanceof Error ? err.message : String(err),
+        text: typeof err === "string" ? err : err instanceof Error ? err.message : String(err),
       });
     } finally {
       setAssocBusy(false);
@@ -236,6 +236,12 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   const handleOpenSystemDefaultApps = useCallback(async () => {
     setAssocBusy(true);
     try {
+      // Ensure at least the recommended plain-text extensions are registered so
+      // Windows 11 Default Apps Settings displays clickable extensions immediately.
+      if (assocStats.registered === 0) {
+        const regRes = await registerFileAssociations(RECOMMENDED_TEXT_EXTS);
+        setAssocOverview(regRes.overview);
+      }
       await openWindowsDefaultAppsSettings();
       setAssocNotice({
         tone: "info",
@@ -244,12 +250,12 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     } catch (err) {
       setAssocNotice({
         tone: "error",
-        text: err instanceof Error ? err.message : String(err),
+        text: typeof err === "string" ? err : err instanceof Error ? err.message : String(err),
       });
     } finally {
       setAssocBusy(false);
     }
-  }, []);
+  }, [assocStats.registered]);
 
   if (!isOpen) return null;
 
@@ -633,15 +639,15 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                             )}
                           </div>
                           <p className="mt-1 text-[11px] leading-relaxed text-[#6e6e73] dark:text-[#98989f]">
-                            免管理员权限（仅当前用户生效）。当前已设为默认{" "}
+                            免管理员权限（当前用户生效）· 已默认{" "}
                             <strong className="font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
                               {assocStats.defaults}
                             </strong>{" "}
-                            种，已注册关联{" "}
+                            种 · 已注册{" "}
                             <strong className="font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
                               {assocStats.registered} / {assocStats.total}
                             </strong>{" "}
-                            种。
+                            种
                           </p>
                         </div>
 

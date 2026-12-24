@@ -207,8 +207,10 @@ fn set_dirty_state(state: State<'_, DirtyState>, dirty: bool) {
 fn reveal_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        let sanitized = path.replace('"', "");
         std::process::Command::new("explorer")
-            .arg(format!("/select,{path}"))
+            .raw_arg(format!("/select,\"{sanitized}\""))
             .spawn()
             .map_err(|e| format!("无法打开资源管理器: {e}"))?;
         Ok(())

@@ -136,6 +136,12 @@ function recomputeDirty(t: DocumentTab, patch: Partial<DocumentTab>): boolean {
   );
 }
 
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.trim().length > 0) return err;
+  if (err instanceof Error && err.message.trim().length > 0) return err.message;
+  return fallback;
+}
+
 function persistRecovery(tabs: DocumentTab[]) {
   try {
     const dirty = tabs.filter((t) => t.isDirty && t.content.length > 0);
@@ -437,8 +443,7 @@ export function App() {
             showToast(`已开启大文件极速模式：${payload.fileName}`, "info");
           }
         } catch (err) {
-          const rawMsg =
-            err instanceof Error ? err.message : `无法打开文件: ${filePath}`;
+          const rawMsg = extractErrorMessage(err, `无法打开文件: ${filePath}`);
           showToast(
             rawMsg.replace(/^(FILE_TOO_LARGE|BINARY_FILE):/, ""),
             "error"
@@ -463,9 +468,24 @@ export function App() {
     let unlistenClose: (() => void) | null = null;
     let unlistenCloseEvent: (() => void) | null = null;
 
+    const isTabDirtyLive = (t: DocumentTab): boolean => {
+      if (t.id === activeTabIdRef.current) {
+        const live = editorRef.current?.getActiveContent();
+        if (live !== null && live !== undefined) {
+          return (
+            live !== t.savedContent ||
+            t.encoding !== t.savedEncoding ||
+            t.lineEnding !== t.savedLineEnding
+          );
+        }
+      }
+      return t.isDirty;
+    };
+
     const triggerWindowCloseCheck = () => {
+      if (closingRef.current) return true;
       editorRef.current?.flushPendingContent();
-      const hasDirty = tabsRef.current.some((t) => t.isDirty);
+      const hasDirty = tabsRef.current.some(isTabDirtyLive);
       if (hasDirty) {
         setPendingClose({ type: "window" });
         return false;
@@ -628,7 +648,7 @@ export function App() {
             expectedSizeBytes: isSaveAs ? null : target.savedSizeBytes,
           });
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = extractErrorMessage(err, "保存文件失败");
           if (msg.startsWith("EXTERNAL_MODIFIED:")) {
             const ok = await confirmDialog(
               `“${target.title}”在打开后已被其他程序修改。\n\n继续保存将覆盖外部更改，是否强制覆盖？（取消后可另存为以保留两个版本）`,
@@ -638,7 +658,7 @@ export function App() {
             try {
               result = await attemptSave({ forceOverwrite: true });
             } catch (err2) {
-              const msg2 = err2 instanceof Error ? err2.message : String(err2);
+              const msg2 = extractErrorMessage(err2, "保存文件失败");
               if (msg2.startsWith("UNMAPPABLE_CHARS:")) {
                 const chars = msg2.slice("UNMAPPABLE_CHARS:".length);
                 const ok2 = await confirmDialog(
@@ -727,43 +747,56 @@ export function App() {
         );
         return true;
       } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : "保存文件失败",
-          "error"
-        );
+        showToast(extractErrorMessage(err, "保存文件失败"), "error");
         return false;
       }
     },
     [pushRecent, showToast]
   );
 
+  const isTabDirtyLive = useCallback((t: DocumentTab): boolean => {
+    if (t.id === activeTabIdRef.current) {
+      const live = editorRef.current?.getActiveContent();
+      if (live !== null && live !== undefined) {
+        return (
+          live !== t.savedContent ||
+          t.encoding !== t.savedEncoding ||
+          t.lineEnding !== t.savedLineEnding
+        );
+      }
+    }
+    return t.isDirty;
+  }, []);
+
   const forceRemoveTab = useCallback((tabId: string) => {
-    const closing = tabsRef.current.find((t) => t.id === tabId);
-    if (closing && (closing.path || closing.content)) {
+    const currentTabs = tabsRef.current;
+    const idx = currentTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+
+    const closing = currentTabs[idx];
+    if (closing.path || closing.content) {
       closedStackRef.current.push(closing);
       if (closedStackRef.current.length > 20) closedStackRef.current.shift();
     }
 
     editorRef.current?.evictTabState(tabId);
-    setTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === tabId);
-      if (idx === -1) return prev;
-      const nextTabs = prev.filter((t) => t.id !== tabId);
-      if (nextTabs.length === 0) {
-        const blank = createEmptyTab(
-          "",
-          preferencesRef.current.defaultEncoding,
-          preferencesRef.current.defaultLineEnding
-        );
-        setActiveTabId(blank.id);
-        return [blank];
-      }
-      if (activeTabIdRef.current === tabId) {
-        const nextIdx = Math.min(idx, nextTabs.length - 1);
-        setActiveTabId(nextTabs[nextIdx].id);
-      }
-      return nextTabs;
-    });
+    const nextTabs = currentTabs.filter((t) => t.id !== tabId);
+    if (nextTabs.length === 0) {
+      const blank = createEmptyTab(
+        "",
+        preferencesRef.current.defaultEncoding,
+        preferencesRef.current.defaultLineEnding
+      );
+      setTabs([blank]);
+      setActiveTabId(blank.id);
+      return;
+    }
+
+    setTabs(nextTabs);
+    if (activeTabIdRef.current === tabId) {
+      const nextIdx = Math.min(idx, nextTabs.length - 1);
+      setActiveTabId(nextTabs[nextIdx].id);
+    }
   }, []);
 
   const handleRequestCloseTab = useCallback(
@@ -771,13 +804,13 @@ export function App() {
       editorRef.current?.flushPendingContent();
       const target = tabsRef.current.find((t) => t.id === tabId);
       if (!target) return;
-      if (target.isDirty) {
+      if (isTabDirtyLive(target)) {
         setPendingClose({ type: "tab", tabId });
       } else {
         forceRemoveTab(tabId);
       }
     },
-    [forceRemoveTab]
+    [forceRemoveTab, isTabDirtyLive]
   );
 
   const handleReorderTabs = useCallback((fromId: string, toId: string) => {
@@ -795,32 +828,38 @@ export function App() {
   const closeTabsWhere = useCallback(
     (keep: (t: DocumentTab, idx: number) => boolean) => {
       editorRef.current?.flushPendingContent();
-      const toClose = tabsRef.current.filter((t, i) => !keep(t, i));
-      const firstDirty = toClose.find((t) => t.isDirty);
+      const currentTabs = tabsRef.current;
+      const toClose = currentTabs.filter((t, i) => !keep(t, i));
+      const firstDirty = toClose.find(isTabDirtyLive);
       if (firstDirty) {
         setActiveTabId(firstDirty.id);
         setPendingClose({ type: "tab", tabId: firstDirty.id });
         return;
       }
-      toClose.forEach((t) => editorRef.current?.evictTabState(t.id));
-      setTabs((prev) => {
-        const kept = prev.filter(keep);
-        if (kept.length === 0) {
-          const blank = createEmptyTab(
-            "",
-            preferencesRef.current.defaultEncoding,
-            preferencesRef.current.defaultLineEnding
-          );
-          setActiveTabId(blank.id);
-          return [blank];
+      toClose.forEach((t) => {
+        if (t.path || t.content) {
+          closedStackRef.current.push(t);
+          if (closedStackRef.current.length > 20) closedStackRef.current.shift();
         }
-        if (!kept.some((t) => t.id === activeTabIdRef.current)) {
-          setActiveTabId(kept[0].id);
-        }
-        return kept;
+        editorRef.current?.evictTabState(t.id);
       });
+      const kept = currentTabs.filter(keep);
+      if (kept.length === 0) {
+        const blank = createEmptyTab(
+          "",
+          preferencesRef.current.defaultEncoding,
+          preferencesRef.current.defaultLineEnding
+        );
+        setTabs([blank]);
+        setActiveTabId(blank.id);
+        return;
+      }
+      setTabs(kept);
+      if (!kept.some((t) => t.id === activeTabIdRef.current)) {
+        setActiveTabId(kept[0].id);
+      }
     },
-    []
+    [isTabDirtyLive]
   );
 
   const handleCloseOtherTabs = useCallback(
@@ -840,7 +879,7 @@ export function App() {
   const handleRequestWindowClose = useCallback(async () => {
     if (closingRef.current) return;
     editorRef.current?.flushPendingContent();
-    const hasDirty = tabsRef.current.some((t) => t.isDirty);
+    const hasDirty = tabsRef.current.some(isTabDirtyLive);
     if (hasDirty) {
       setPendingClose({ type: "window" });
     } else {
@@ -849,7 +888,7 @@ export function App() {
       await syncDirtyState(false);
       await destroyAppWindow();
     }
-  }, []);
+  }, [isTabDirtyLive]);
 
   const handleDirtyMark = useCallback((tabId: string) => {
     setTabs((prev) => {
@@ -969,10 +1008,7 @@ export function App() {
         );
         showToast(`已使用 ${getEncodingLabel(encoding)} 重新解释文档`, "success");
       } catch (err) {
-        showToast(
-          err instanceof Error ? err.message : "重新解释编码失败",
-          "error"
-        );
+        showToast(extractErrorMessage(err, "重新解释编码失败"), "error");
       }
     },
     [showToast]
@@ -1002,6 +1038,16 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
+
+      // Block background editor shortcuts while modal dialogs are active
+      if (pendingClose) return;
+      if (preferencesOpen) {
+        if (mod && e.key === ",") {
+          e.preventDefault();
+          setPreferencesOpen(false);
+        }
+        return;
+      }
 
       if (e.key === "F11") {
         e.preventDefault();
@@ -1123,6 +1169,7 @@ export function App() {
     findOpen,
     gotoOpen,
     preferencesOpen,
+    pendingClose,
     updatePreferences,
     handleNewTab,
     handleOpenFileDialog,

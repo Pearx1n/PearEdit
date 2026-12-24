@@ -204,7 +204,7 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
       searchInputRef.current?.select();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, activeTabId]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -433,8 +433,11 @@ export const FindReplaceBar: React.FC<FindReplaceBarProps> = ({
                   onClick={() => {
                     const view = getEditorView();
                     if (!view) return;
+                    const docLen = view.state.doc.length;
+                    const from = Math.min(m.from, docLen);
+                    const to = Math.min(m.to, docLen);
                     view.dispatch({
-                      selection: { anchor: m.from, head: m.to },
+                      selection: { anchor: from, head: to },
                       scrollIntoView: true,
                     });
                     view.focus();

@@ -85,7 +85,7 @@ export const PathBreadcrumbBar = React.memo(function PathBreadcrumbBar({
         copyTextToClipboard(path);
         onCopyPathNotify();
       }}
-      className="pear-breadcrumb-bar relative z-20 flex h-[26px] w-full shrink-0 items-center justify-between border-b border-black/[0.055] px-3 text-[11px] text-[#6e6e73] dark:border-white/[0.06] dark:text-[#98989f]"
+      className="pear-breadcrumb-bar group relative z-20 flex h-[26px] w-full shrink-0 items-center justify-between border-b border-black/[0.055] px-3 text-[11px] text-[#6e6e73] dark:border-white/[0.06] dark:text-[#98989f]"
     >
       {/* Left: Interactive Path Breadcrumb */}
       <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pr-3">
@@ -144,7 +144,7 @@ export const PathBreadcrumbBar = React.memo(function PathBreadcrumbBar({
                 onCopyPathNotify();
               }}
               title="复制完整路径"
-              className="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#a1a1aa] opacity-0 transition-opacity hover:bg-black/[0.06] hover:text-[#1d1d1f] [nav:hover_&]:opacity-100 dark:hover:bg-white/[0.08] dark:hover:text-white"
+              className="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#a1a1aa] opacity-0 transition-opacity hover:bg-black/[0.06] hover:text-[#1d1d1f] group-hover:opacity-100 dark:hover:bg-white/[0.08] dark:hover:text-white"
             >
               <Copy className="h-2.5 w-2.5" />
             </button>

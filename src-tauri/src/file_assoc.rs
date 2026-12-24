@@ -349,10 +349,23 @@ mod win_impl {
     }
 
     fn read_user_choice_prog_id(ext: &str) -> Option<String> {
-        let key = format!(
+        // Windows 11 24H2+ (build 26100+) writes active defaults under UserChoiceLatest\ProgId
+        let latest_key = format!(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoiceLatest\ProgId"
+        );
+        if let Some(prog_id) =
+            reg_read_string(HKEY_CURRENT_USER, &latest_key, Some("ProgId"))
+                .filter(|s| !s.trim().is_empty())
+        {
+            return Some(prog_id);
+        }
+
+        // Legacy Windows 10 / Windows 11 <=23H2 UserChoice\ProgId
+        let legacy_key = format!(
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice"
         );
-        reg_read_string(HKEY_CURRENT_USER, &key, Some("ProgId")).filter(|s| !s.trim().is_empty())
+        reg_read_string(HKEY_CURRENT_USER, &legacy_key, Some("ProgId"))
+            .filter(|s| !s.trim().is_empty())
     }
 
     pub fn get_overview() -> Result<FileAssociationsOverview, String> {

@@ -25,6 +25,10 @@ export const ConfirmCloseModal: React.FC<ConfirmCloseModalProps> = ({
         e.preventDefault();
         onCancel();
       } else if (e.key === "Enter") {
+        const active = document.activeElement;
+        if (active instanceof HTMLButtonElement && active !== saveRef.current) {
+          return;
+        }
         e.preventDefault();
         onSave();
       }
