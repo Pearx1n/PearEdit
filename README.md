@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/Core-Tauri%202.0%20%2B%20Rust-orange?style=flat-square" alt="Tauri 2.0 + Rust" />
   <img src="https://img.shields.io/badge/Editor-CodeMirror%206-blueviolet?style=flat-square" alt="CodeMirror 6" />
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
-  <img src="https://img.shields.io/badge/Size-1.64%20MiB%20NSIS%20%7C%203.86%20MiB%20Portable-10B981?style=flat-square" alt="1.64 MiB NSIS / 3.86 MiB Portable" />
+  <img src="https://img.shields.io/badge/Size-3.45%20MiB%20NSIS%20%7C%203.88%20MiB%20Portable-10B981?style=flat-square" alt="3.45 MiB NSIS / 3.88 MiB Portable" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
 </p>
 
@@ -27,7 +27,7 @@
 
 记事本太简陋，IDE 太重。梨简站在中间，只做一件事：把纯文本写好。
 
-- **原生质感。** 无边框 Win11 Mica 窗口，38px 集成标题栏，胶囊标签页。安装包仅 **1.64 MiB**，零干扰，秒开。
+- **原生质感。** 无边框 Win11 Mica 窗口，38px 集成标题栏，胶囊标签页。安装包仅 **3.45 MiB**（含 65 套专属格式图标），零干扰，秒开。
 - **中文 0 乱码。** GBK、GB18030、GB2312、UTF-16、UTF-32、Big5 自动识别。老文件打开就是对的，不用猜编码。
 - **数据安全。** 原子写入、外部冲突检测、不可映射字符拦截。崩溃、断电、磁盘满，文件不截断。
 - **大文件也快。** CodeMirror 6 虚拟滚动，10 MB 以上自动极速模式。日志再大，输入不卡。
