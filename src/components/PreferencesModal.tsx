@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
+  Download,
   ExternalLink,
   FileCheck2,
   FileCode2,
@@ -11,6 +12,7 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sliders,
   Sun,
   X,
@@ -23,19 +25,45 @@ import {
   FileAssociationsOverview,
   LineEnding,
   ThemeMode,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+  UpdateDownloadResult,
 } from "../types/editor";
 import {
   getFileAssociationsStatus,
   isTauriRuntime,
+  openReleasePage,
   openWindowsDefaultAppsSettings,
   registerFileAssociations,
   unregisterFileAssociations,
 } from "../services/tauriBridge";
+import { formatBytes } from "../utils/stats";
+
+export interface AppUpdateState {
+  phase:
+    | "idle"
+    | "checking"
+    | "up-to-date"
+    | "remote-older"
+    | "available"
+    | "downloading"
+    | "ready"
+    | "error";
+  info: UpdateCheckResult | null;
+  progress: UpdateDownloadProgress | null;
+  downloaded: UpdateDownloadResult | null;
+  error: string | null;
+  bannerDismissed: boolean;
+}
 
 interface PreferencesModalProps {
   isOpen: boolean;
   preferences: EditorPreferences;
   isDark: boolean;
+  updateState: AppUpdateState;
+  onCheckUpdate: () => void;
+  onDownloadUpdate: () => void;
+  onApplyUpdate: () => void;
   onUpdate: (patch: Partial<EditorPreferences>) => void;
   onReset: () => void;
   onClose: () => void;
@@ -108,6 +136,10 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   isOpen,
   preferences,
   isDark,
+  updateState,
+  onCheckUpdate,
+  onDownloadUpdate,
+  onApplyUpdate,
   onUpdate,
   onReset,
   onClose,
@@ -127,6 +159,9 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
         isWindows: false,
         exePath: "",
         hasPerExtIcons: false,
+        expectedIconsCount: 65,
+        availableIconsCount: 0,
+        missingIconsCount: 65,
         isAppRegistered: false,
         items: [],
       });
@@ -172,33 +207,46 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
     return { total, registered, defaults };
   }, [assocOverview]);
 
-  const handleRegisterExts = useCallback(async (exts: string[], label?: string) => {
-    if (exts.length === 0) return;
-    setAssocBusy(true);
-    setAssocNotice(null);
-    try {
-      const res = await registerFileAssociations(exts);
-      setAssocOverview(res.overview);
-      if (res.needsSystemSettingsCount > 0) {
+  const handleRegisterExts = useCallback(
+    async (exts: string[], setAsDefault: boolean, label?: string) => {
+      if (exts.length === 0) return;
+      setAssocBusy(true);
+      setAssocNotice(null);
+      try {
+        const res = await registerFileAssociations(exts, setAsDefault);
+        setAssocOverview(res.overview);
+        if (!setAsDefault) {
+          setAssocNotice({
+            tone: "success",
+            text: `${label ?? `已将 ${res.updatedCount} 种格式注册到右键「打开方式」与系统默认应用列表`}（未改动现有默认打开程序）。`,
+          });
+        } else if (res.needsSystemSettingsCount > 0) {
+          setAssocNotice({
+            tone: "info",
+            text: `${label ?? `已处理 ${res.updatedCount} 种格式`}：其中 ${res.directDefaultCount} 种已直接设为默认；${res.needsSystemSettingsCount} 种受 Windows 11 系统保护，请点击「打开 Windows 默认应用设置」一键切换为梨简。`,
+          });
+        } else {
+          setAssocNotice({
+            tone: "success",
+            text: `${label ?? `已将 ${res.updatedCount} 种格式设为梨简默认打开`}，专属文件图标已生效。`,
+          });
+        }
+      } catch (err) {
         setAssocNotice({
-          tone: "info",
-          text: `${label ?? `已注册 ${res.updatedCount} 种格式`}：其中 ${res.directDefaultCount} 种已直接设为默认；${res.needsSystemSettingsCount} 种受 Windows 11 系统保护，请点击「打开 Windows 默认应用设置」一键切换为梨简。`,
+          tone: "error",
+          text:
+            typeof err === "string"
+              ? err
+              : err instanceof Error
+                ? err.message
+                : String(err),
         });
-      } else {
-        setAssocNotice({
-          tone: "success",
-          text: `${label ?? `已为 ${res.updatedCount} 种格式完成注册`}，专属文件图标与默认打开方式已生效。`,
-        });
+      } finally {
+        setAssocBusy(false);
       }
-    } catch (err) {
-      setAssocNotice({
-        tone: "error",
-        text: typeof err === "string" ? err : err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setAssocBusy(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const handleUnregisterExts = useCallback(async (exts: string[], label?: string) => {
     if (exts.length === 0) return;
@@ -227,7 +275,11 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
       if (item.registered) {
         await handleUnregisterExts([item.ext], `已取消 .${item.ext} 关联`);
       } else {
-        await handleRegisterExts([item.ext], `已注册 .${item.ext}`);
+        await handleRegisterExts(
+          [item.ext],
+          false,
+          `已将 .${item.ext} 注册到「打开方式」`
+        );
       }
     },
     [assocBusy, handleRegisterExts, handleUnregisterExts]
@@ -236,10 +288,9 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
   const handleOpenSystemDefaultApps = useCallback(async () => {
     setAssocBusy(true);
     try {
-      // Ensure at least the recommended plain-text extensions are registered so
-      // Windows 11 Default Apps Settings displays clickable extensions immediately.
+      // Register recommended formats into OpenWith/Capabilities ONLY (do not alter existing defaults)
       if (assocStats.registered === 0) {
-        const regRes = await registerFileAssociations(RECOMMENDED_TEXT_EXTS);
+        const regRes = await registerFileAssociations(RECOMMENDED_TEXT_EXTS, false);
         setAssocOverview(regRes.overview);
       }
       await openWindowsDefaultAppsSettings();
@@ -630,7 +681,11 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                             </span>
                             {assocOverview?.hasPerExtIcons ? (
                               <span className="rounded-full bg-[#10B981]/12 px-2 py-0.5 text-[10px] font-medium text-[#059669] dark:bg-[#10B981]/20 dark:text-[#34D399]">
-                                65 套专属格式图标就绪
+                                {assocOverview.availableIconsCount} / {assocOverview.expectedIconsCount} 套专属图标就绪
+                              </span>
+                            ) : assocOverview && assocOverview.availableIconsCount > 0 ? (
+                              <span className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                                专属图标 {assocOverview.availableIconsCount} / {assocOverview.expectedIconsCount}（缺 {assocOverview.missingIconsCount}）
                               </span>
                             ) : (
                               <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-[10px] text-[#6e6e73] dark:bg-white/[0.1] dark:text-[#a1a1aa]">
@@ -685,12 +740,28 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                           onClick={() =>
                             void handleRegisterExts(
                               RECOMMENDED_TEXT_EXTS,
-                              "已一键注册 17 种常用文本与配置格式"
+                              false,
+                              "已将 17 种常用文本与配置格式注册到「打开方式」"
                             )
                           }
                           className="rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#1d1d1f] transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f2f2f7] dark:hover:bg-[#3a3a3c]"
                         >
-                          注册常用文本 (17)
+                          注册常用到打开方式 (17)
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={assocBusy}
+                          onClick={() =>
+                            void handleRegisterExts(
+                              RECOMMENDED_TEXT_EXTS,
+                              true,
+                              "已尝试将 17 种常用文本格式设为默认"
+                            )
+                          }
+                          className="rounded-lg border border-[#007AFF]/35 bg-[#007AFF]/8 px-2.5 py-1.5 text-[11.5px] font-medium text-[#0066D6] transition-colors hover:bg-[#007AFF]/15 disabled:opacity-50 dark:border-[#0A84FF]/40 dark:bg-[#0A84FF]/15 dark:text-[#60A5FA] dark:hover:bg-[#0A84FF]/25"
+                        >
+                          将常用设为默认 (17)
                         </button>
 
                         <button
@@ -699,12 +770,13 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                           onClick={() =>
                             void handleRegisterExts(
                               (assocOverview?.items ?? []).map((i) => i.ext),
-                              "已注册全部 63 种支持格式"
+                              false,
+                              "已将全部 63 种格式注册到「打开方式」"
                             )
                           }
                           className="rounded-lg border border-black/[0.08] px-2.5 py-1.5 text-[11.5px] text-[#48484a] transition-colors hover:bg-black/[0.05] disabled:opacity-50 dark:border-white/[0.1] dark:text-[#c7c7cc] dark:hover:bg-white/[0.07]"
                         >
-                          全部注册 (63)
+                          全部注册到打开方式 (63)
                         </button>
 
                         {assocStats.registered > 0 && (
@@ -793,7 +865,8 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                                       )
                                     : void handleRegisterExts(
                                         grpItems.map((i) => i.ext),
-                                        `已注册「${grp.label}」全部 ${grpItems.length} 种格式`
+                                        false,
+                                        `已将「${grp.label}」全部 ${grpItems.length} 种格式注册到「打开方式」`
                                       )
                                 }
                                 className="rounded-md px-2 py-0.5 text-[11px] text-[#007AFF] transition-colors hover:bg-[#007AFF]/10 disabled:opacity-50 dark:text-[#0A84FF] dark:hover:bg-[#0A84FF]/15"
@@ -869,9 +942,161 @@ export const PreferencesModal: React.FC<PreferencesModalProps> = ({
                   </div>
                   <div className="text-right">
                     <span className="inline-block rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]">
-                      v1.0.2
+                      v1.1.0
                     </span>
                     <div className="mt-1 text-[10px] text-[#8e8e93]">MIT License</div>
+                  </div>
+                </div>
+
+                {/* GitHub Auto-Update Card */}
+                <div className="space-y-2.5 rounded-xl border border-black/[0.07] bg-black/[0.02] p-3.5 dark:border-white/[0.08] dark:bg-white/[0.025]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[12.5px] font-semibold text-[#1d1d1f] dark:text-[#f5f5f7]">
+                        软件更新（GitHub Releases）
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#6e6e73] dark:text-[#98989f]">
+                        仅当 GitHub 线上版本严格高于当前版本时更新，下载后校验 SHA-256
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={
+                        !isTauriRuntime() ||
+                        updateState.phase === "checking" ||
+                        updateState.phase === "downloading"
+                      }
+                      onClick={onCheckUpdate}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#1d1d1f] transition-colors hover:bg-black/[0.04] disabled:opacity-50 dark:border-white/[0.12] dark:bg-[#2c2c2e] dark:text-[#f2f2f7] dark:hover:bg-[#3a3a3c]"
+                    >
+                      {updateState.phase === "checking" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      检查更新
+                    </button>
+                  </div>
+
+                  {/* Live update status */}
+                  {updateState.phase === "up-to-date" && updateState.info && (
+                    <div className="rounded-lg bg-[#10B981]/10 px-3 py-2 text-[11.5px] text-[#065F46] dark:text-[#6EE7B7]">
+                      当前已是最新版本（v{updateState.info.currentVersion}）。
+                    </div>
+                  )}
+
+                  {updateState.phase === "remote-older" && updateState.info && (
+                    <div className="rounded-lg bg-black/[0.045] px-3 py-2 text-[11.5px] text-[#52525b] dark:bg-white/[0.06] dark:text-[#c7c7cc]">
+                      当前版本（v{updateState.info.currentVersion}）高于 GitHub 最新发布（v
+                      {updateState.info.latestVersion}），已按版本规则跳过更新。
+                    </div>
+                  )}
+
+                  {updateState.phase === "available" && updateState.info && (
+                    <div className="space-y-2 rounded-lg border border-[#007AFF]/25 bg-[#007AFF]/8 px-3 py-2 text-[11.5px] text-[#1d4ed8] dark:border-[#0A84FF]/30 dark:bg-[#0A84FF]/15 dark:text-[#93C5FD]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          发现新版本 <strong>v{updateState.info.latestVersion}</strong>
+                          {updateState.info.assetSize
+                            ? `（${formatBytes(updateState.info.assetSize)}）`
+                            : ""}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {updateState.info.canAutoDownload && updateState.info.assetUrl && (
+                            <button
+                              type="button"
+                              onClick={onDownloadUpdate}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#007AFF] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 dark:bg-[#0A84FF]"
+                            >
+                              <Download className="h-3 w-3" />
+                              下载更新
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void openReleasePage(updateState.info!.releaseUrl)}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] underline-offset-2 hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            前往 Release 页面
+                          </button>
+                        </div>
+                      </div>
+                      {!updateState.info.canAutoDownload && updateState.info.verificationError && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          {updateState.info.verificationError}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {updateState.phase === "downloading" && (
+                    <div className="space-y-1.5 rounded-lg bg-[#007AFF]/8 px-3 py-2 text-[11.5px] text-[#1d4ed8] dark:bg-[#0A84FF]/15 dark:text-[#93C5FD]">
+                      <div className="flex items-center justify-between">
+                        <span>
+                          正在下载 v{updateState.info?.latestVersion}…
+                        </span>
+                        <span className="tabular-nums">
+                          {updateState.progress?.percent != null
+                            ? `${updateState.progress.percent}%`
+                            : updateState.progress
+                              ? formatBytes(updateState.progress.downloadedBytes)
+                              : "连接中"}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.08] dark:bg-white/[0.12]">
+                        <div
+                          className="h-full rounded-full bg-[#007AFF] transition-all duration-150 dark:bg-[#0A84FF]"
+                          style={{
+                            width: `${updateState.progress?.percent ?? 15}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {updateState.phase === "ready" && updateState.downloaded && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2 text-[11.5px] text-[#065F46] dark:text-[#6EE7B7]">
+                      <span className="flex items-center gap-1.5">
+                        <ShieldCheck className="h-4 w-4 shrink-0" />
+                        <span>
+                          v{updateState.downloaded.version} 已下载就绪
+                          {updateState.downloaded.verifiedChecksum
+                            ? "（SHA-256 校验通过）"
+                            : ""}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onApplyUpdate}
+                        className="rounded-md bg-[#059669] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+                      >
+                        {updateState.downloaded.installKind === "portable"
+                          ? "打开新版所在目录"
+                          : "立即安装更新"}
+                      </button>
+                    </div>
+                  )}
+
+                  {updateState.phase === "error" && updateState.error && (
+                    <div className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-[11.5px] text-red-700 dark:text-red-300">
+                      {updateState.error}
+                    </div>
+                  )}
+
+                  <div className="space-y-2 pt-1">
+                    <PreferenceToggle
+                      title="启动时自动检查更新"
+                      description="每次打开梨简时在后台静默检查 GitHub 最新稳定版，可随时关闭"
+                      checked={preferences.autoCheckUpdates}
+                      onChange={(checked) => onUpdate({ autoCheckUpdates: checked })}
+                    />
+                    <PreferenceToggle
+                      title="发现新版本时自动后台下载"
+                      description="检测到更高版本后自动下载安装包并校验 SHA-256，安装前仍由您确认"
+                      checked={preferences.autoDownloadUpdates}
+                      onChange={(checked) => onUpdate({ autoDownloadUpdates: checked })}
+                    />
                   </div>
                 </div>
 

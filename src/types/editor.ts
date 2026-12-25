@@ -86,6 +86,8 @@ export interface EditorPreferences {
   ensureFinalNewline: boolean;
   defaultEncoding: EncodingId;
   defaultLineEnding: LineEnding;
+  autoCheckUpdates: boolean;
+  autoDownloadUpdates: boolean;
 }
 
 export interface DocumentTab {
@@ -131,6 +133,9 @@ export interface DocumentStats {
   lines: number;
   chars: number;
   words: number;
+  cjkChars: number;
+  latinWords: number;
+  isEstimatedChars: boolean;
 }
 
 export interface TextFilePayload {
@@ -154,6 +159,7 @@ export interface SaveFileResult {
   bytesWritten: number;
   hadUnmappableChars: boolean;
   unmappableChars: string[];
+  actualSavedContent: string | null;
   modifiedMs: number | null;
   contentHash: string;
 }
@@ -165,12 +171,6 @@ export interface SaveTextFileOptions {
   expectedContentHash?: string | null;
   forceOverwrite?: boolean;
   allowUnmappable?: boolean;
-}
-
-export interface ToastMessage {
-  id: string;
-  text: string;
-  tone: "info" | "success" | "warning" | "error";
 }
 
 export interface ExtensionAssocStatus {
@@ -187,6 +187,9 @@ export interface FileAssociationsOverview {
   isWindows: boolean;
   exePath: string;
   hasPerExtIcons: boolean;
+  expectedIconsCount: number;
+  availableIconsCount: number;
+  missingIconsCount: number;
   isAppRegistered: boolean;
   items: ExtensionAssocStatus[];
 }
@@ -196,4 +199,36 @@ export interface AssocActionResult {
   directDefaultCount: number;
   needsSystemSettingsCount: number;
   overview: FileAssociationsOverview;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  isRemoteOlder: boolean;
+  canAutoDownload: boolean;
+  verificationError: string | null;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number | null;
+  expectedSha256: string | null;
+  installKind: "installed" | "portable";
+}
+
+export interface UpdateDownloadProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+}
+
+export interface UpdateDownloadResult {
+  version: string;
+  filePath: string;
+  bytesWritten: number;
+  sha256: string;
+  verifiedChecksum: boolean;
+  installKind: "installed" | "portable";
 }

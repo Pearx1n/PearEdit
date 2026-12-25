@@ -19,7 +19,10 @@ export const GotoLineBar: React.FC<GotoLineBarProps> = ({
   }, []);
 
   return (
-    <div className="pear-popover absolute left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl px-3 py-2 text-[12px]">
+    <div
+      data-pear-overlay="goto-bar"
+      className="pear-popover absolute left-1/2 top-3 z-40 flex -translate-x-1/2 items-center gap-2 rounded-xl px-3 py-2 text-[12px]"
+    >
       <span className="text-[#6e6e73] dark:text-[#a1a1aa]">
         跳转到行 (1–{maxLine.toLocaleString()})
       </span>

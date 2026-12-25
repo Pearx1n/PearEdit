@@ -1,9 +1,11 @@
 mod file_assoc;
 mod file_io;
 pub mod job;
+mod updater;
 
 use file_assoc::{AssocActionResult, FileAssociationsOverview};
 use file_io::{SaveFileResult, SaveOptions, TextFilePayload};
+use updater::{UpdateCheckResult, UpdateDownloadResult, UpdaterState};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -253,8 +255,11 @@ fn get_file_associations_status() -> Result<FileAssociationsOverview, String> {
 }
 
 #[tauri::command]
-fn register_file_associations(extensions: Vec<String>) -> Result<AssocActionResult, String> {
-    file_assoc::register_extensions(extensions)
+fn register_file_associations(
+    extensions: Vec<String>,
+    set_as_default: Option<bool>,
+) -> Result<AssocActionResult, String> {
+    file_assoc::register_extensions(extensions, set_as_default.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -267,6 +272,67 @@ fn open_windows_default_apps_settings() -> Result<(), String> {
     file_assoc::open_system_default_apps()
 }
 
+#[tauri::command]
+async fn check_for_updates(
+    updater_state: State<'_, UpdaterState>,
+) -> Result<UpdateCheckResult, String> {
+    let (result, verified_record) =
+        tauri::async_runtime::spawn_blocking(updater::check_latest_release)
+            .await
+            .map_err(|e| format!("检查更新任务异常: {e}"))??;
+    let mut guard = updater_state.0.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = verified_record;
+    Ok(result)
+}
+
+#[tauri::command]
+async fn download_update(
+    app: tauri::AppHandle,
+    updater_state: State<'_, UpdaterState>,
+) -> Result<UpdateDownloadResult, String> {
+    let record = {
+        let guard = updater_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone().ok_or_else(|| {
+            "当前没有通过 SHA-256 校验基线验证的可用更新，请先检查更新或前往 GitHub Release 页面手动下载"
+                .to_string()
+        })?
+    };
+
+    let (result, downloaded_path) =
+        tauri::async_runtime::spawn_blocking(move || updater::download_verified_release(&app, &record))
+            .await
+            .map_err(|e| format!("下载更新任务异常: {e}"))??;
+
+    {
+        let mut guard = updater_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut current) = *guard {
+            if current.version == result.version
+                && current.expected_sha256.eq_ignore_ascii_case(&result.sha256)
+            {
+                current.downloaded_path = Some(downloaded_path);
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+fn apply_downloaded_update(updater_state: State<'_, UpdaterState>) -> Result<(), String> {
+    let record = {
+        let guard = updater_state.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .clone()
+            .ok_or_else(|| "尚未下载通过校验的更新包，无法安装".to_string())?
+    };
+    updater::apply_verified_update(&record)
+}
+
+#[tauri::command]
+fn open_release_page(url: String) -> Result<(), String> {
+    updater::open_release_page(&url)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -276,6 +342,7 @@ pub fn run() {
         .manage(StartupFiles(Mutex::new(initial_files)))
         .manage(DirtyState(AtomicBool::new(false)))
         .manage(FrontendReady(AtomicBool::new(false)))
+        .manage(UpdaterState::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let cwd_path = PathBuf::from(&cwd);
             let files = collect_file_args(argv.into_iter().map(OsString::from), &cwd_path);
@@ -318,6 +385,10 @@ pub fn run() {
             register_file_associations,
             unregister_file_associations,
             open_windows_default_apps_settings,
+            check_for_updates,
+            download_update,
+            apply_downloaded_update,
+            open_release_page,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

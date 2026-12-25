@@ -95,6 +95,85 @@ html.has-mica .pear-editor-surface {
     0 2px 10px rgba(0, 0, 0, 0.3);
 }
 
+/* Scheme B: Frosted-glass Action Feedback Micro-Capsule */
+.pear-action-capsule {
+  font-family: "Segoe UI Variable", "Microsoft YaHei UI", "SF Pro Text", "PingFang SC", system-ui, -apple-system, sans-serif;
+  background-color: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(18px) saturate(125%);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
+  border-color: rgba(23, 24, 38, 0.11);
+  color: #222832;
+  box-shadow:
+    0 3px 14px -2px rgba(34, 38, 51, 0.14),
+    0 1px 3px rgba(16, 16, 32, 0.035);
+}
+
+.dark .pear-action-capsule {
+  background-color: rgba(48, 49, 54, 0.92);
+  border-color: rgba(255, 255, 255, 0.13);
+  color: #f0f3f8;
+  box-shadow:
+    0 3px 14px -2px rgba(0, 0, 0, 0.46),
+    0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+@keyframes pearActionEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pearActionExit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@keyframes pearActionIconPulse {
+  0% {
+    transform: scale(1);
+  }
+  32% {
+    transform: scale(0.90);
+  }
+  68% {
+    transform: scale(1.035);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.pear-action-enter {
+  animation: pearActionEnter 105ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.pear-action-exit {
+  animation: pearActionExit 160ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.pear-action-icon-pulse {
+  animation: pearActionIconPulse 150ms cubic-bezier(0.22, 0.8, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pear-action-enter,
+  .pear-action-exit,
+  .pear-action-icon-pulse {
+    animation: none !important;
+  }
+}
+
 /* Ultra-thin overlay scrollbars */
 *::-webkit-scrollbar {
   width: 7px;

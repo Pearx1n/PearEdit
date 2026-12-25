@@ -9,7 +9,7 @@
 极简纯文本编辑器。克制、轻盈、专注、原生。
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v1.0.2-16A34A?style=flat-square" alt="Version v1.0.2" />
+  <img src="https://img.shields.io/badge/Version-v1.1.0-16A34A?style=flat-square" alt="Version v1.1.0" />
   <img src="https://img.shields.io/badge/Core-Tauri%202.0%20%2B%20Rust-orange?style=flat-square" alt="Tauri 2.0 + Rust" />
   <img src="https://img.shields.io/badge/Editor-CodeMirror%206-blueviolet?style=flat-square" alt="CodeMirror 6" />
   <img src="https://img.shields.io/badge/Platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
@@ -89,9 +89,13 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
 
 ### 查找。浮动，不挡字。
 
-`Ctrl+F` / `Ctrl+H` 浮动查找替换。大小写、全词、正则，嵌套量词卡顿自动拦截。实时匹配计数，「查看全部结果」列表一键跳转。
+`Ctrl+F` / `Ctrl+H` 浮动查找替换。大小写、全词、正则，嵌套量词卡顿自动拦截。按行聚合结果预览、行内高亮与多列快速定位，支持左右停靠切换与一键撤销批量替换。
 
 `Ctrl+G` 跳行，`Ctrl+Shift+O` Markdown 大纲，`Ctrl+Shift+T` 恢复关闭标签，`Ctrl+P` 打印或导出 PDF。
+
+### 瞬态操作反馈。看得见，不打扰。
+
+采用 Windows 11 原生风格毛玻璃微胶囊，仅在复制、剪切、多行粘贴、撤销/重做、缩放字号、切换编码/换行符与保存等实际操作生效时原地轻柔浮现，并基于 CodeMirror 6 坐标实时避让正文、光标、选区与输入法候选框（底部 → 顶部 → 状态栏内嵌 → 专注模式静默四级降级）。
 
 <p align="center">
   <img src="docs/screenshots/find.png" width="760" alt="梨简深色模式 — GBK 编码与浮动查找全部结果" />
@@ -109,7 +113,7 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
 
 | 项目 | 规格 |
 | --- | --- |
-| 当前版本 | v1.0.2 |
+| 当前版本 | v1.1.0 |
 | 核心架构 | Tauri 2.0 + Rust + React / TypeScript |
 | 编辑引擎 | CodeMirror 6 |
 | 支持平台 | Windows 11（Mica）；Win10 实色降级 |
@@ -117,15 +121,16 @@ Rust 后端集成 `chardetng` + `encoding_rs`，按严格顺序识别：UTF-32 B
 | 语法高亮 | 23 种，按需异步分包 |
 | 大文件 | >10 MB 极速模式；>100 MB 安全拦截 |
 | 数据保护 | 原子写入 · 外部冲突检测 · 不可映射拦截 · 崩溃恢复 |
-| 文件关联 | 63 种扩展名专属图标注册 · 设置内置「默认打开方式」管理 |
+| 自动更新 | GitHub Releases 严格 SemVer 比对 · 强制 SHA-256 校验 · 可在设置中独立开关 |
+| 文件关联 | 63 种扩展名「注册到打开方式」/「设为默认」分离管理 · 专属格式图标 |
 | 开源协议 | MIT |
 
 ## 下载与安装
 
-**[前往 GitHub Releases 下载 v1.0.2](../../releases/latest)**
+**[前往 GitHub Releases 下载 v1.1.0](../../releases/latest)**
 
-- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.0.2-x64.exe`（免管理员权限，内置 65 套分尺寸专属格式图标并自动注册常用文本关联）
-- **单文件便携版**：`PearEdit-Win11-Portable-v1.0.2-x64.exe`（免安装，双击即用，同样支持在设置中注册默认打开方式）
+- **安装版（推荐）**：`PearEdit-Win11-Setup-v1.1.0-x64.exe`（免管理员权限，内置 65 套分尺寸专属格式图标并自动注册常用文本关联）
+- **单文件便携版**：`PearEdit-Win11-Portable-v1.1.0-x64.exe`（免安装，双击即用，同样支持在设置中注册默认打开方式）
 
 需要 Windows WebView2 Runtime（Windows 11 系统内置）。
 
@@ -152,9 +157,14 @@ cd src-tauri && cargo test --lib                       # 编码与原子写入�
 powershell -ExecutionPolicy Bypass -File .\build.ps1   # NSIS + 便携版打包
 ```
 
-## 隐私与协议
+## 隐私、网络与协议
 
-纯本地运行。文件在你的电脑上打开、编辑、保存，不上传，不记账号，零遥测。
+文档编辑与保存全程纯本地运行，文件内容绝不上传，无账号体系，零遥测。
+
+- **更新检查网络行为（可完全关闭）**：仅用于访问 GitHub Releases API 与校验清单（HTTPS 白名单主机）。在「偏好设置 → 快捷键与关于」中，您可以独立控制：
+  1. **手动检查更新**（随时按需点击）；
+  2. **启动时自动检查更新**（可关闭，关闭后启动零网络请求）；
+  3. **发现新版本时自动后台下载**（可关闭；仅当线上版本严格高于本地版本且匹配官方 `CHECKSUMS` SHA-256 摘要时才允许下载，安装前仍须保存文档并由您确认）。
 
 本项目基于 [MIT License](LICENSE) 开源。有帮助的话，欢迎点亮 ⭐ Star。
 

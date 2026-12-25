@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, EyeOff, FileUp } from "lucide-react";
+import { AlertTriangle, Download, ExternalLink, EyeOff, FileUp, ShieldCheck, X } from "lucide-react";
 import {
   CursorInfo,
   DocumentStats,
@@ -11,7 +11,7 @@ import {
   SaveTextFileOptions,
   SyntaxId,
   TabSummary,
-  ToastMessage,
+  UpdateCheckResult,
   getEncodingLabel,
 } from "./types/editor";
 import { usePreferences } from "./store/usePreferences";
@@ -19,18 +19,27 @@ import { TitleBar } from "./components/TitleBar";
 import { PathBreadcrumbBar } from "./components/PathBreadcrumbBar";
 import { EditorCore, EditorCoreHandle } from "./components/EditorCore";
 import { FindReplaceBar } from "./components/FindReplaceBar";
-import { StatusBar } from "./components/StatusBar";
+import { SizeLabelMode, StatusBar } from "./components/StatusBar";
 import { ConfirmCloseModal } from "./components/ConfirmCloseModal";
 import { GotoLineBar } from "./components/GotoLineBar";
 import { OutlinePanel, parseDocumentOutline } from "./components/OutlinePanel";
-import { PreferencesModal } from "./components/PreferencesModal";
-import { computeDocumentStats } from "./utils/stats";
+import { AppUpdateState, PreferencesModal } from "./components/PreferencesModal";
+import { ActionFeedback } from "./components/ActionFeedback";
+import {
+  FEEDBACK_PRESETS,
+  useActionFeedback,
+} from "./hooks/useActionFeedback";
+import { computeDocumentStats, estimateEncodedBytes } from "./utils/stats";
 import { detectSyntaxFromFilename } from "./utils/syntax";
 import {
+  applyDownloadedUpdate,
+  checkForUpdates,
   confirmDialog,
   destroyAppWindow,
+  downloadUpdateAsset,
   getStartupFiles,
   isTauriRuntime,
+  openReleasePage,
   pickOpenFilePaths,
   pickSaveFilePath,
   readTextFile,
@@ -41,6 +50,7 @@ import {
   subscribeCloseRequestedEvent,
   subscribeDragDrop,
   subscribeOpenFilesEvent,
+  subscribeUpdateDownloadProgress,
   subscribeWindowCloseRequested,
   syncDirtyState,
 } from "./services/tauriBridge";
@@ -180,14 +190,23 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
-function persistRecovery(tabs: DocumentTab[]) {
-  try {
-    const dirty = tabs.filter((t) => t.isDirty && t.content.length > 0);
-    if (dirty.length === 0) {
-      localStorage.removeItem(RECOVERY_KEY);
-      return;
-    }
+type PersistRecoveryResult =
+  | { status: "ok" }
+  | { status: "skipped-large"; skippedTabs: string[] }
+  | { status: "quota-failed"; unprotectedTabs: string[] };
 
+function persistRecovery(tabs: DocumentTab[]): PersistRecoveryResult {
+  const dirty = tabs.filter((t) => t.isDirty && t.content.length > 0);
+  if (dirty.length === 0) {
+    try {
+      localStorage.removeItem(RECOVERY_KEY);
+    } catch {
+      // ignore
+    }
+    return { status: "ok" };
+  }
+
+  try {
     const entries: RecoveryEntry[] = [];
     const skippedLargeTabs: string[] = [];
     let usedChars = 0;
@@ -212,10 +231,9 @@ function persistRecovery(tabs: DocumentTab[]) {
       }
     }
 
-    // Never keep stale older snapshots when dirty tabs exceed budget
     if (entries.length === 0) {
       localStorage.removeItem(RECOVERY_KEY);
-      return;
+      return { status: "skipped-large", skippedTabs: skippedLargeTabs };
     }
 
     const payload: RecoveryPayloadV2 = {
@@ -225,13 +243,13 @@ function persistRecovery(tabs: DocumentTab[]) {
       entries,
     };
     localStorage.setItem(RECOVERY_KEY, JSON.stringify(payload));
-  } catch {
-    // Storage quota exceeded or disabled: remove stale snapshot so outdated content is never restored
-    try {
-      localStorage.removeItem(RECOVERY_KEY);
-    } catch {
-      // ignore
+    if (skippedLargeTabs.length > 0) {
+      return { status: "skipped-large", skippedTabs: skippedLargeTabs };
     }
+    return { status: "ok" };
+  } catch {
+    // Do NOT silently clear prior recovery without warning; inform user which dirty tabs are unprotected
+    return { status: "quota-failed", unprotectedTabs: dirty.map((t) => t.title) };
   }
 }
 
@@ -304,7 +322,24 @@ export function App() {
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [pendingClose, setPendingClose] = useState<PendingCloseAction>(null);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [updateState, setUpdateState] = useState<AppUpdateState>({
+    phase: "idle",
+    info: null,
+    progress: null,
+    downloaded: null,
+    error: null,
+    bannerDismissed: false,
+  });
+  const updateBusyRef = useRef(false);
+  const [recoveryReady, setRecoveryReady] = useState<boolean>(() => {
+    try {
+      return !localStorage.getItem(RECOVERY_KEY);
+    } catch {
+      return true;
+    }
+  });
+  const lastRecoveryWarnKeyRef = useRef<string>("");
+  const editorViewportRef = useRef<HTMLDivElement | null>(null);
   const [recentFiles, setRecentFiles] = useState<string[]>(() => {
     try {
       const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
@@ -338,7 +373,26 @@ export function App() {
     return next;
   }, []);
   const closedStackRef = useRef<DocumentTab[]>([]);
-  const toastTimerRef = useRef<number | null>(null);
+
+  const getEditorView = useCallback(() => editorRef.current?.getView() ?? null, []);
+
+  const updateBannerVisible =
+    !updateState.bannerDismissed &&
+    (updateState.phase === "ready" || updateState.phase === "available");
+
+  const overlayDepKey = `${findOpen ? 1 : 0}-${showReplace ? 1 : 0}-${gotoOpen ? 1 : 0}-${updateBannerVisible ? 1 : 0}`;
+
+  const {
+    feedback: actionFeedback,
+    showFeedback,
+    reevaluatePlacement,
+    reportMeasuredWidth,
+  } = useActionFeedback({
+    hostRef: editorViewportRef,
+    getEditorView,
+    zenMode: preferences.zenMode,
+    overlayDepKey,
+  });
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
@@ -375,28 +429,55 @@ export function App() {
   const [stats, setStats] = useState<DocumentStats>(() =>
     computeDocumentStats(activeTab.content, activeTab.isLargeFile)
   );
-  const [liveSizeBytes, setLiveSizeBytes] = useState<number>(activeTab.sizeBytes);
+  const sizeLabelMode: SizeLabelMode =
+    !activeTab.isDirty && activeTab.path !== null
+      ? "exact"
+      : activeTab.isLargeFile && activeTab.path !== null
+        ? "last-saved"
+        : "estimated";
+
+  const [liveSizeBytes, setLiveSizeBytes] = useState<number>(() => {
+    if (!activeTab.isDirty && activeTab.path !== null) return activeTab.sizeBytes;
+    if (activeTab.isLargeFile) return activeTab.sizeBytes;
+    const effectiveText = applySaveTransforms(activeTab.content, preferences);
+    return estimateEncodedBytes(
+      effectiveText,
+      activeTab.encoding,
+      activeTab.lineEnding
+    );
+  });
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setStats(computeDocumentStats(activeTab.content, activeTab.isLargeFile));
-      if (activeTab.isLargeFile) {
+      if (!activeTab.isDirty && activeTab.path !== null) {
+        setLiveSizeBytes(activeTab.sizeBytes);
+      } else if (activeTab.isLargeFile) {
         setLiveSizeBytes(activeTab.sizeBytes);
       } else {
-        setLiveSizeBytes(new TextEncoder().encode(activeTab.content).length);
+        const effectiveText = applySaveTransforms(activeTab.content, preferences);
+        setLiveSizeBytes(
+          estimateEncodedBytes(
+            effectiveText,
+            activeTab.encoding,
+            activeTab.lineEnding
+          )
+        );
       }
-    }, 220);
+    }, 180);
     return () => window.clearTimeout(timer);
-  }, [activeTab.id, activeTab.content, activeTab.isLargeFile, activeTab.sizeBytes]);
-
-  const showToast = useCallback(
-    (text: string, tone: ToastMessage["tone"] = "info") => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      setToast({ id: String(Date.now()), text, tone });
-      toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
-    },
-    []
-  );
+  }, [
+    activeTab.id,
+    activeTab.content,
+    activeTab.encoding,
+    activeTab.lineEnding,
+    activeTab.isDirty,
+    activeTab.path,
+    activeTab.isLargeFile,
+    activeTab.sizeBytes,
+    preferences.trimTrailingWhitespace,
+    preferences.ensureFinalNewline,
+  ]);
 
   const pushRecent = useCallback((filePath: string) => {
     setRecentFiles((prev) => {
@@ -436,17 +517,44 @@ export function App() {
   }, [hasAnyDirty]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => persistRecovery(tabs), 1000);
+    // Pause auto-persistence until startup recovery confirmation finishes (P1-2)
+    if (!recoveryReady) return;
+    const timer = window.setTimeout(() => {
+      const res = persistRecovery(tabs);
+      if (res.status === "quota-failed") {
+        const key = `quota:${res.unprotectedTabs.join("|")}`;
+        if (lastRecoveryWarnKeyRef.current !== key) {
+          lastRecoveryWarnKeyRef.current = key;
+          showFeedback(
+            FEEDBACK_PRESETS.warning("恢复缓存空间不足，请及时手动保存")
+          );
+        }
+      } else if (res.status === "skipped-large") {
+        const key = `large:${res.skippedTabs.join("|")}`;
+        if (lastRecoveryWarnKeyRef.current !== key) {
+          lastRecoveryWarnKeyRef.current = key;
+          showFeedback(
+            FEEDBACK_PRESETS.warning("大文档超出恢复缓存上限，请及时保存")
+          );
+        }
+      } else {
+        lastRecoveryWarnKeyRef.current = "";
+      }
+    }, 1000);
     return () => window.clearTimeout(timer);
-  }, [tabs]);
+  }, [tabs, recoveryReady, showFeedback]);
 
   useEffect(() => {
     try {
       const raw = localStorage.getItem(RECOVERY_KEY);
-      if (!raw) return;
+      if (!raw) {
+        setRecoveryReady(true);
+        return;
+      }
       const parsed = parseRecoveryPayload(raw);
       if (!parsed || parsed.entries.length === 0) {
         localStorage.removeItem(RECOVERY_KEY);
+        setRecoveryReady(true);
         return;
       }
       const { entries, skippedLargeTabs } = parsed;
@@ -457,37 +565,51 @@ export function App() {
       confirmDialog(
         `检测到 ${entries.length} 个上次未保存的文档，是否恢复？${skippedNote}`,
         { title: "恢复未保存文档", okLabel: "恢复", cancelLabel: "丢弃" }
-      ).then((ok) => {
-        localStorage.removeItem(RECOVERY_KEY);
-        if (!ok) return;
-        const restored: DocumentTab[] = entries.map((e) => ({
-          ...createEmptyTab(e.content),
-          title: e.title,
-          path: e.path,
-          savedContent: "",
-          encoding: normalizeEncoding(e.encoding),
-          savedEncoding: normalizeEncoding(e.encoding),
-          lineEnding: normalizeLineEnding(e.lineEnding),
-          savedLineEnding: normalizeLineEnding(e.lineEnding),
-          modifiedMs: e.sourceModifiedMs ?? null,
-          savedSizeBytes: e.sourceSizeBytes ?? 0,
-          savedContentHash: e.sourceContentHash ?? null,
-          revision: 1,
-          syntax: detectSyntaxFromFilename(e.title),
-          isDirty: true,
-        }));
-        setTabs((prev) => {
-          const blankOnly =
-            prev.length === 1 &&
-            !prev[0].path &&
-            !prev[0].isDirty &&
-            prev[0].content === "";
-          return blankOnly ? restored : [...prev, ...restored];
+      )
+        .then((ok) => {
+          if (!ok) {
+            localStorage.removeItem(RECOVERY_KEY);
+            setRecoveryReady(true);
+            return;
+          }
+          const restored: DocumentTab[] = entries.map((e) => ({
+            ...createEmptyTab(e.content),
+            title: e.title,
+            path: e.path,
+            savedContent: "",
+            encoding: normalizeEncoding(e.encoding),
+            savedEncoding: normalizeEncoding(e.encoding),
+            lineEnding: normalizeLineEnding(e.lineEnding),
+            savedLineEnding: normalizeLineEnding(e.lineEnding),
+            modifiedMs: e.sourceModifiedMs ?? null,
+            savedSizeBytes: e.sourceSizeBytes ?? 0,
+            savedContentHash: e.sourceContentHash ?? null,
+            revision: 1,
+            syntax: detectSyntaxFromFilename(e.title),
+            isDirty: true,
+          }));
+          setTabs((prev) => {
+            const blankOnly =
+              prev.length === 1 &&
+              !prev[0].path &&
+              !prev[0].isDirty &&
+              prev[0].content === "";
+            return blankOnly ? restored : [...prev, ...restored];
+          });
+          setActiveTabId(restored[0].id);
+          // Re-enable recovery persistence AFTER restored tabs are queued in state
+          setRecoveryReady(true);
+        })
+        .catch(() => {
+          setRecoveryReady(true);
         });
-        setActiveTabId(restored[0].id);
-      });
     } catch {
-      localStorage.removeItem(RECOVERY_KEY);
+      try {
+        localStorage.removeItem(RECOVERY_KEY);
+      } catch {
+        // ignore
+      }
+      setRecoveryReady(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -564,18 +686,18 @@ export function App() {
           lastOpenedId = newTab.id;
 
           if (payload.hadDecodeErrors) {
-            showToast(
-              `已打开 ${payload.fileName}（检测到异常字节，可在右下角切换编码重新解释）`,
-              "warning"
+            showFeedback(
+              FEEDBACK_PRESETS.warning("检测到异常字节，可切换编码重新解释")
             );
           } else if (payload.isLargeFile) {
-            showToast(`已开启大文件极速模式：${payload.fileName}`, "info");
+            showFeedback(FEEDBACK_PRESETS.notice("已启用大文件极速模式"));
           }
         } catch (err) {
-          const rawMsg = extractErrorMessage(err, `无法打开文件: ${filePath}`);
-          showToast(
-            rawMsg.replace(/^(FILE_TOO_LARGE|BINARY_FILE):/, ""),
-            "error"
+          const rawMsg = extractErrorMessage(err, "打开文件失败");
+          showFeedback(
+            FEEDBACK_PRESETS.error(
+              rawMsg.replace(/^(FILE_TOO_LARGE|BINARY_FILE):/, "")
+            )
           );
         } finally {
           openingPathsRef.current.delete(key);
@@ -587,7 +709,7 @@ export function App() {
         requestAnimationFrame(() => editorRef.current?.focus());
       }
     },
-    [pushRecent, showToast]
+    [pushRecent, showFeedback]
   );
 
   useEffect(() => {
@@ -776,7 +898,7 @@ export function App() {
               ? editorRef.current?.getActiveContent() ?? latestTarget.content
               : latestTarget.content;
           const snapshot = applySaveTransforms(snapshotLive, preferencesRef.current);
-          const snapshotEncoding = latestTarget.encoding;
+          let effectiveEncoding: EncodingId = latestTarget.encoding;
           const snapshotLineEnding = latestTarget.lineEnding;
           const snapshotRevision = getTabRevision(tabId);
           const expectedExists = !isSaveAs;
@@ -784,11 +906,11 @@ export function App() {
           const expectedSizeBytes = isSaveAs ? null : latestTarget.savedSizeBytes;
           const expectedContentHash = isSaveAs ? null : latestTarget.savedContentHash;
 
-          const attemptSave = (opts: SaveTextFileOptions) =>
+          const attemptSave = (enc: EncodingId, opts: SaveTextFileOptions) =>
             saveTextFile(
               targetPath!,
               snapshot,
-              snapshotEncoding,
+              enc,
               snapshotLineEnding,
               opts
             );
@@ -797,17 +919,29 @@ export function App() {
             baseOpts: SaveTextFileOptions
           ): Promise<SaveFileResult | null> => {
             try {
-              return await attemptSave(baseOpts);
+              return await attemptSave(effectiveEncoding, baseOpts);
             } catch (err) {
-              const msg = extractErrorMessage(err, "保存文件失败");
+              const msg = extractErrorMessage(err, "保存失败");
               if (msg.startsWith("UNMAPPABLE_CHARS:")) {
                 const chars = msg.slice("UNMAPPABLE_CHARS:".length);
-                const ok = await confirmDialog(
-                  `当前编码 ${getEncodingLabel(snapshotEncoding)} 无法表示以下字符：${chars}\n\n继续保存会替换为替代字符且不可恢复，建议取消后切换为 UTF-8 保存。是否仍要继续？`,
-                  { title: "字符无法映射", okLabel: "继续保存", cancelLabel: "取消" }
+                // P1-3: Prioritize recommending lossless UTF-8 first
+                const useUtf8 = await confirmDialog(
+                  `当前编码 ${getEncodingLabel(effectiveEncoding)} 无法表示以下字符：${chars}\n\n推荐切换为 UTF-8 无损保存（保留全部字符）。是否改用 UTF-8 保存？`,
+                  { title: "字符无法映射", okLabel: "改用 UTF-8 保存", cancelLabel: "保留原编码" }
                 );
-                if (!ok) return null;
-                return await attemptSave({ ...baseOpts, allowUnmappable: true });
+                if (useUtf8) {
+                  effectiveEncoding = "utf-8";
+                  return await attemptSave("utf-8", baseOpts);
+                }
+                const allowLossy = await confirmDialog(
+                  `仍以 ${getEncodingLabel(effectiveEncoding)} 写入磁盘吗？无法映射的字符将被替换为替代符，且磁盘内容将与当前编辑器内容不一致。`,
+                  { title: "确认有损保存", okLabel: "确认有损写入", cancelLabel: "取消保存" }
+                );
+                if (!allowLossy) return null;
+                return await attemptSave(effectiveEncoding, {
+                  ...baseOpts,
+                  allowUnmappable: true,
+                });
               }
               throw err;
             }
@@ -823,7 +957,7 @@ export function App() {
                 expectedContentHash,
               });
             } catch (err) {
-              const msg = extractErrorMessage(err, "保存文件失败");
+              const msg = extractErrorMessage(err, "保存失败");
               if (msg.startsWith("EXTERNAL_DELETED:")) {
                 const ok = await confirmDialog(
                   `“${latestTarget.title}”在磁盘上已被外部程序删除或移动。\n\n是否使用当前内容在该路径重新创建文件？（取消后可使用 Ctrl+Shift+S 另存为）`,
@@ -845,13 +979,10 @@ export function App() {
                   forceOverwrite: true,
                 });
               } else if (msg.startsWith("READONLY:")) {
-                showToast(
-                  `“${latestTarget.title}”为只读文件，请使用 Ctrl+Shift+S 另存为`,
-                  "error"
-                );
+                showFeedback(FEEDBACK_PRESETS.readonlyWarning());
                 return false;
               } else if (msg.startsWith("METADATA_ERROR:")) {
-                showToast(msg.slice("METADATA_ERROR:".length), "error");
+                showFeedback(FEEDBACK_PRESETS.error("保存失败"));
                 return false;
               } else {
                 throw err;
@@ -865,6 +996,13 @@ export function App() {
                 ? editorRef.current?.getActiveContent() ?? null
                 : null;
 
+            // P1-3: When lossy save occurred, disk holds `actualSavedContent` (with replacements),
+            // so `savedContent` tracks actual disk content and `isDirty` honestly reflects divergence.
+            const persistedDiskContent =
+              result.hadUnmappableChars && result.actualSavedContent !== null
+                ? result.actualSavedContent
+                : snapshot;
+
             setTabs((prev) =>
               prev.map((t) => {
                 if (t.id !== tabId) return t;
@@ -875,10 +1013,15 @@ export function App() {
                 const transformedUnedited =
                   !editedDuringSave && snapshot !== snapshotLive;
                 const nextContent = transformedUnedited ? snapshot : latestContent;
+                const nextEncoding =
+                  effectiveEncoding !== latestTarget.encoding &&
+                  t.encoding === latestTarget.encoding
+                    ? effectiveEncoding
+                    : t.encoding;
                 const stillDirty =
                   editedDuringSave ||
-                  nextContent !== snapshot ||
-                  t.encoding !== snapshotEncoding ||
+                  nextContent !== persistedDiskContent ||
+                  nextEncoding !== effectiveEncoding ||
                   t.lineEnding !== snapshotLineEnding;
 
                 return {
@@ -886,8 +1029,9 @@ export function App() {
                   path: result!.path,
                   title: result!.fileName,
                   content: nextContent,
-                  savedContent: snapshot,
-                  savedEncoding: snapshotEncoding,
+                  savedContent: persistedDiskContent,
+                  encoding: nextEncoding,
+                  savedEncoding: effectiveEncoding,
                   savedLineEnding: snapshotLineEnding,
                   isDirty: stillDirty,
                   isReadonly: false,
@@ -909,19 +1053,22 @@ export function App() {
             );
 
             pushRecent(result.path);
-            showToast(
-              `已保存 ${result.fileName} (${getEncodingLabel(snapshotEncoding)} · ${snapshotLineEnding})`,
-              "success"
-            );
+            if (result.hadUnmappableChars) {
+              showFeedback(
+                FEEDBACK_PRESETS.warning("已按目标编码写入，部分字符已替换")
+              );
+            } else {
+              showFeedback(FEEDBACK_PRESETS.saved());
+            }
             return true;
-          } catch (err) {
-            showToast(extractErrorMessage(err, "保存文件失败"), "error");
+          } catch {
+            showFeedback(FEEDBACK_PRESETS.error("保存失败"));
             return false;
           }
         });
       });
     },
-    [getTabRevision, pushRecent, showToast]
+    [getTabRevision, pushRecent, showFeedback]
   );
 
   const isTabDirtyLive = useCallback((t: DocumentTab): boolean => {
@@ -1047,6 +1194,222 @@ export function App() {
     [closeTabsWhere]
   );
 
+  const handleDownloadUpdate = useCallback(
+    async (explicitInfo?: UpdateCheckResult) => {
+      const targetInfo = explicitInfo ?? updateState.info;
+      if (
+        !targetInfo ||
+        !targetInfo.hasUpdate ||
+        !targetInfo.canAutoDownload ||
+        !targetInfo.assetName ||
+        !targetInfo.assetUrl
+      ) {
+        return;
+      }
+      if (updateBusyRef.current) return;
+      updateBusyRef.current = true;
+      setUpdateState((prev) => ({
+        ...prev,
+        phase: "downloading",
+        info: targetInfo,
+        progress: { downloadedBytes: 0, totalBytes: targetInfo.assetSize, percent: 0 },
+        error: null,
+        bannerDismissed: false,
+      }));
+      try {
+        // Backend strictly downloads from its own verified release record & enforces SHA-256
+        const downloaded = await downloadUpdateAsset();
+        setUpdateState((prev) => ({
+          ...prev,
+          phase: "ready",
+          downloaded,
+          progress: {
+            downloadedBytes: downloaded.bytesWritten,
+            totalBytes: downloaded.bytesWritten,
+            percent: 100,
+          },
+          error: null,
+          bannerDismissed: false,
+        }));
+      } catch (err) {
+        setUpdateState((prev) => ({
+          ...prev,
+          phase: "error",
+          error: extractErrorMessage(err, "下载更新失败"),
+        }));
+      } finally {
+        updateBusyRef.current = false;
+      }
+    },
+    [updateState.info]
+  );
+
+  const handleCheckForUpdates = useCallback(
+    async (silent = false) => {
+      if (!isTauriRuntime() || updateBusyRef.current) return;
+      updateBusyRef.current = true;
+      if (!silent) {
+        setUpdateState((prev) => ({
+          ...prev,
+          phase: "checking",
+          error: null,
+        }));
+      }
+      let autoDownloadInfo: UpdateCheckResult | null = null;
+      try {
+        const res = await checkForUpdates();
+        if (res.hasUpdate) {
+          setUpdateState({
+            phase: "available",
+            info: res,
+            progress: null,
+            downloaded: null,
+            error: null,
+            bannerDismissed: false,
+          });
+          if (
+            preferencesRef.current.autoDownloadUpdates &&
+            res.canAutoDownload &&
+            res.assetName &&
+            res.assetUrl
+          ) {
+            autoDownloadInfo = res;
+          }
+        } else if (res.isRemoteOlder) {
+          setUpdateState({
+            phase: "remote-older",
+            info: res,
+            progress: null,
+            downloaded: null,
+            error: null,
+            bannerDismissed: true,
+          });
+        } else {
+          setUpdateState({
+            phase: "up-to-date",
+            info: res,
+            progress: null,
+            downloaded: null,
+            error: null,
+            bannerDismissed: true,
+          });
+        }
+      } catch (err) {
+        if (!silent) {
+          setUpdateState((prev) => ({
+            ...prev,
+            phase: "error",
+            error: extractErrorMessage(err, "检查更新失败"),
+          }));
+        }
+      } finally {
+        updateBusyRef.current = false;
+      }
+
+      if (autoDownloadInfo) {
+        await handleDownloadUpdate(autoDownloadInfo);
+      }
+    },
+    [handleDownloadUpdate]
+  );
+
+  /**
+   * P0-3: Save every dirty tab sequentially and re-verify ALL tabs live afterwards
+   * (content, encoding, lineEnding, revision). Returns true ONLY when every tab is verified clean.
+   */
+  const saveAllDirtyTabs = useCallback(async (): Promise<boolean> => {
+    editorRef.current?.flushPendingContent();
+    const snapshotDirty = tabsRef.current.filter(isTabDirtyLive);
+    for (const dt of snapshotDirty) {
+      const ok = await saveTabById(dt.id);
+      if (!ok) {
+        setActiveTabId(dt.id);
+        return false;
+      }
+    }
+    // Re-verify live after all async saves complete (catches concurrent edits or lossy divergence)
+    editorRef.current?.flushPendingContent();
+    const stillDirty = tabsRef.current.find(isTabDirtyLive);
+    if (stillDirty) {
+      setActiveTabId(stillDirty.id);
+      return false;
+    }
+    return true;
+  }, [isTabDirtyLive, saveTabById]);
+
+  const handleApplyUpdate = useCallback(async () => {
+    const dl = updateState.downloaded;
+    if (!dl || closingRef.current) return;
+
+    editorRef.current?.flushPendingContent();
+    const dirtyTabs = tabsRef.current.filter(isTabDirtyLive);
+    if (dirtyTabs.length > 0 && dl.installKind === "installed") {
+      const saveAndInstall = await confirmDialog(
+        `当前有 ${dirtyTabs.length} 个未保存的文档。启动安装程序前需先保存全部文档，否则将取消安装以保护您的数据。`,
+        {
+          title: "保存文档并安装更新",
+          okLabel: "保存全部并安装",
+          cancelLabel: "取消",
+        }
+      );
+      if (!saveAndInstall) return;
+
+      const allClean = await saveAllDirtyTabs();
+      if (!allClean) {
+        showFeedback(FEEDBACK_PRESETS.warning("仍有未保存文档，已取消安装"));
+        return;
+      }
+    }
+
+    try {
+      await applyDownloadedUpdate();
+      if (dl.installKind === "portable") {
+        showFeedback(FEEDBACK_PRESETS.notice("已定位新版便携程序"));
+      } else {
+        closingRef.current = true;
+        localStorage.removeItem(RECOVERY_KEY);
+        await syncDirtyState(false);
+        await destroyAppWindow();
+      }
+    } catch (err) {
+      showFeedback(
+        FEEDBACK_PRESETS.error(extractErrorMessage(err, "启动更新安装程序失败"))
+      );
+    }
+  }, [isTabDirtyLive, saveAllDirtyTabs, showFeedback, updateState.downloaded]);
+
+  // Subscribe to download progress & run quiet startup update check
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlistenProgress: (() => void) | null = null;
+
+    subscribeUpdateDownloadProgress((progress) => {
+      if (!disposed) {
+        setUpdateState((prev) =>
+          prev.phase === "downloading" ? { ...prev, progress } : prev
+        );
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenProgress = fn;
+    });
+
+    const timer = window.setTimeout(() => {
+      if (!disposed && preferencesRef.current.autoCheckUpdates) {
+        void handleCheckForUpdates(true);
+      }
+    }, 2500);
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      unlistenProgress?.();
+    };
+    // Run startup check once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleRequestWindowClose = useCallback(async () => {
     if (closingRef.current) return;
     editorRef.current?.flushPendingContent();
@@ -1107,9 +1470,9 @@ export function App() {
             : t
         )
       );
-      showToast(`换行符已切换为 ${lineEnding}（保存时写入）`, "info");
+      showFeedback(FEEDBACK_PRESETS.lineEnding(lineEnding));
     },
-    [bumpTabRevision, showToast]
+    [bumpTabRevision, showFeedback]
   );
 
   const handleConvertEncoding = useCallback(
@@ -1128,13 +1491,9 @@ export function App() {
             : t
         )
       );
-      const extraNote = encoding === "gb2312" ? "（保存按兼容超集 GB18030 写入）" : "";
-      showToast(
-        `保存编码已切换为 ${getEncodingLabel(encoding)}${extraNote}（按 Ctrl+S 保存生效）`,
-        "info"
-      );
+      showFeedback(FEEDBACK_PRESETS.encoding(getEncodingLabel(encoding)));
     },
-    [bumpTabRevision, showToast]
+    [bumpTabRevision, showFeedback]
   );
 
   const handleReinterpretEncoding = useCallback(
@@ -1170,7 +1529,7 @@ export function App() {
           afterReadTab.path !== targetPath ||
           afterReadTab.externalVersion !== startExternalVersion
         ) {
-          showToast("文档状态已变化，已取消重新解释编码，请重试", "warning");
+          showFeedback(FEEDBACK_PRESETS.warning("文档状态已变化，已取消重新解释"));
           return;
         }
 
@@ -1218,7 +1577,7 @@ export function App() {
             };
             setTabs((prev) => [...prev, newTab]);
             setActiveTabId(newTab.id);
-            showToast(`已在新标签以 ${getEncodingLabel(encoding)} 打开`, "success");
+            showFeedback(FEEDBACK_PRESETS.encoding(getEncodingLabel(encoding)));
             return;
           }
 
@@ -1235,7 +1594,7 @@ export function App() {
             getTabRevision(targetId) !== afterReadRevision ||
             afterConfirmLive !== afterReadLive
           ) {
-            showToast("确认期间文档已发生变化，已取消覆盖以保护您的修改", "warning");
+            showFeedback(FEEDBACK_PRESETS.warning("文档已变化，已取消覆盖"));
             return;
           }
         }
@@ -1244,14 +1603,44 @@ export function App() {
         setTabs((prev) =>
           prev.map((t) => (t.id === targetId ? reinterpreted : t))
         );
-        showToast(`已使用 ${getEncodingLabel(encoding)} 重新解释文档`, "success");
-      } catch (err) {
-        showToast(extractErrorMessage(err, "重新解释编码失败"), "error");
+        showFeedback(FEEDBACK_PRESETS.encoding(getEncodingLabel(encoding)));
+      } catch {
+        showFeedback(FEEDBACK_PRESETS.error("重新解释编码失败"));
       } finally {
         reinterpretingTabsRef.current.delete(targetId);
       }
     },
-    [bumpTabRevision, getTabRevision, showToast]
+    [bumpTabRevision, getTabRevision, showFeedback]
+  );
+
+  const handleUpdatePreferencesWithFeedback = useCallback(
+    (patch: Partial<EditorPreferences>) => {
+      const prev = preferencesRef.current;
+      updatePreferences(patch);
+      if (typeof patch.zenMode === "boolean") {
+        setWindowFullscreen(patch.zenMode);
+      }
+      if (typeof patch.wordWrap === "boolean" && patch.wordWrap !== prev.wordWrap) {
+        showFeedback(FEEDBACK_PRESETS.wordWrap(patch.wordWrap));
+      } else if (
+        typeof patch.showLineNumbers === "boolean" &&
+        patch.showLineNumbers !== prev.showLineNumbers
+      ) {
+        showFeedback(FEEDBACK_PRESETS.lineNumbers(patch.showLineNumbers));
+      }
+    },
+    [showFeedback, updatePreferences]
+  );
+
+  const handleCopyPathResult = useCallback(
+    (ok: boolean) => {
+      if (ok) {
+        showFeedback(FEEDBACK_PRESETS.copyPlain());
+      } else {
+        showFeedback(FEEDBACK_PRESETS.error("复制失败"));
+      }
+    },
+    [showFeedback]
   );
 
   const handleChangeSyntax = useCallback((syntax: SyntaxId) => {
@@ -1312,7 +1701,9 @@ export function App() {
 
       if (e.altKey && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
-        updatePreferences({ wordWrap: !preferences.wordWrap });
+        const nextWrap = !preferencesRef.current.wordWrap;
+        updatePreferences({ wordWrap: nextWrap });
+        showFeedback(FEEDBACK_PRESETS.wordWrap(nextWrap));
         return;
       }
 
@@ -1368,19 +1759,34 @@ export function App() {
         handlePrint();
       } else if (key === "l") {
         e.preventDefault();
-        updatePreferences({ showLineNumbers: !preferences.showLineNumbers });
+        const nextLineNumbers = !preferencesRef.current.showLineNumbers;
+        updatePreferences({ showLineNumbers: nextLineNumbers });
+        showFeedback(FEEDBACK_PRESETS.lineNumbers(nextLineNumbers));
       } else if (key === "i" && e.shiftKey) {
         e.preventDefault();
         updatePreferences({ showInvisibles: !preferences.showInvisibles });
       } else if (e.key === "=" || e.key === "+") {
         e.preventDefault();
-        zoomIn();
+        const curSize = preferencesRef.current.fontSize;
+        const nextSize = Math.min(28, curSize + 1);
+        if (nextSize !== curSize) {
+          zoomIn();
+          showFeedback(FEEDBACK_PRESETS.fontSize(nextSize));
+        }
       } else if (e.key === "-") {
         e.preventDefault();
-        zoomOut();
+        const curSize = preferencesRef.current.fontSize;
+        const nextSize = Math.max(11, curSize - 1);
+        if (nextSize !== curSize) {
+          zoomOut();
+          showFeedback(FEEDBACK_PRESETS.fontSize(nextSize));
+        }
       } else if (e.key === "0") {
         e.preventDefault();
-        resetZoom();
+        if (preferencesRef.current.fontSize !== 14) {
+          resetZoom();
+          showFeedback(FEEDBACK_PRESETS.fontSize(14));
+        }
       } else if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
         e.preventDefault();
         const list = tabsRef.current;
@@ -1417,6 +1823,7 @@ export function App() {
     saveTabById,
     handleRequestCloseTab,
     handlePrint,
+    showFeedback,
     zoomIn,
     zoomOut,
     resetZoom,
@@ -1444,14 +1851,10 @@ export function App() {
     } else {
       closingRef.current = true;
       try {
-        const dirtyTabs = tabsRef.current.filter((t) => t.isDirty);
-        for (const dt of dirtyTabs) {
-          const ok = await saveTabById(dt.id);
-          if (!ok) {
-            setActiveTabId(dt.id);
-            closingRef.current = false;
-            return;
-          }
+        const allClean = await saveAllDirtyTabs();
+        if (!allClean) {
+          closingRef.current = false;
+          return;
         }
         setPendingClose(null);
         localStorage.removeItem(RECOVERY_KEY);
@@ -1554,12 +1957,8 @@ export function App() {
           onToggleOutline={() => setOutlineOpen((v) => !v)}
           onOpenPreferences={() => setPreferencesOpen(true)}
           onPrint={handlePrint}
-          onUpdatePreferences={(patch) => {
-            updatePreferences(patch);
-            if (typeof patch.zenMode === "boolean") {
-              setWindowFullscreen(patch.zenMode);
-            }
-          }}
+          onCopyPathResult={handleCopyPathResult}
+          onUpdatePreferences={handleUpdatePreferencesWithFeedback}
           onRequestWindowClose={handleRequestWindowClose}
         />
       )}
@@ -1574,7 +1973,7 @@ export function App() {
           activeHeading={activeHeading}
           onSaveUntitled={() => saveTabById(activeTab.id, false)}
           onToggleOutline={() => setOutlineOpen((v) => !v)}
-          onCopyPathNotify={() => showToast("已复制文件完整路径", "info")}
+          onCopyPathResult={handleCopyPathResult}
         />
       )}
 
@@ -1620,7 +2019,10 @@ export function App() {
 
       {/* Layer 2: Main CodeMirror 6 Editor Viewport + Optional Outline Sidebar */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative min-w-0 flex-1 overflow-hidden">
+        <div
+          ref={editorViewportRef}
+          className="relative min-w-0 flex-1 overflow-hidden"
+        >
           <EditorCore
             ref={editorRef}
             tab={activeTab}
@@ -1633,6 +2035,8 @@ export function App() {
               setFindOpen(true);
               setShowReplace(withReplace);
             }}
+            onEditorAction={showFeedback}
+            onViewportLayoutChange={reevaluatePlacement}
           />
 
           <FindReplaceBar
@@ -1640,7 +2044,7 @@ export function App() {
             showReplace={showReplace}
             onToggleReplace={() => setShowReplace((v) => !v)}
             onClose={() => setFindOpen(false)}
-            getEditorView={() => editorRef.current?.getView() ?? null}
+            getEditorView={getEditorView}
             activeTabId={activeTab.id}
             docTick={docTick}
           />
@@ -1656,22 +2060,72 @@ export function App() {
             />
           )}
 
-          {toast && (
-            <div className="pointer-events-none absolute bottom-4 left-1/2 z-40 -translate-x-1/2">
+          {/* Scheme B Frosted-Glass Micro-Capsule Action Feedback */}
+          <ActionFeedback
+            feedback={actionFeedback}
+            onMeasureWidth={reportMeasuredWidth}
+          />
+
+          {/* Unobtrusive update ready / available pill */}
+          {updateBannerVisible && (
               <div
-                className={[
-                  "pear-popover flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium",
-                  toast.tone === "error"
-                    ? "text-red-600 dark:text-red-400"
-                    : toast.tone === "warning"
-                    ? "text-amber-700 dark:text-amber-300"
-                    : "text-[#1d1d1f] dark:text-[#f2f2f7]",
-                ].join(" ")}
+                data-pear-overlay="update-banner"
+                className="pear-popover absolute right-4 bottom-4 z-40 flex items-center gap-2.5 rounded-xl px-3.5 py-2 text-[12px]"
               >
-                {toast.text}
+                {updateState.phase === "ready" && updateState.downloaded ? (
+                  <>
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-[#059669] dark:text-[#34D399]" />
+                    <span className="text-[#1d1d1f] dark:text-[#f2f2f7]">
+                      梨简 <strong>v{updateState.downloaded.version}</strong> 已下载就绪
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleApplyUpdate()}
+                      className="rounded-lg bg-[#007AFF] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 dark:bg-[#0A84FF]"
+                    >
+                      {updateState.downloaded.installKind === "portable"
+                        ? "查看新版"
+                        : "立即安装"}
+                    </button>
+                  </>
+                ) : updateState.info ? (
+                  <>
+                    <Download className="h-4 w-4 shrink-0 text-[#007AFF] dark:text-[#0A84FF]" />
+                    <span className="text-[#1d1d1f] dark:text-[#f2f2f7]">
+                      发现新版本 <strong>v{updateState.info.latestVersion}</strong>
+                    </span>
+                    {updateState.info.canAutoDownload && updateState.info.assetUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadUpdate()}
+                        className="rounded-lg bg-[#007AFF] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 dark:bg-[#0A84FF]"
+                      >
+                        下载更新
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void openReleasePage(updateState.info!.releaseUrl)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90 dark:bg-[#0A84FF]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        前往下载
+                      </button>
+                    )}
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  title="稍后提醒"
+                  onClick={() =>
+                    setUpdateState((prev) => ({ ...prev, bannerDismissed: true }))
+                  }
+                  className="flex h-5 w-5 items-center justify-center rounded text-[#8e8e93] hover:bg-black/[0.06] hover:text-[#1d1d1f] dark:hover:bg-white/[0.08] dark:hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
-            </div>
-          )}
+            )}
         </div>
 
         {outlineOpen && !preferences.zenMode && (
@@ -1683,13 +2137,15 @@ export function App() {
         )}
       </main>
 
-      {/* Layer 3: Serene 26px Bottom Status Bar */}
+      {/* Layer 3: Serene 28px Bottom Status Bar */}
       {!preferences.zenMode && (
         <StatusBar
           tab={activeTab}
           cursor={cursor}
           stats={stats}
           liveSizeBytes={liveSizeBytes}
+          sizeLabelMode={sizeLabelMode}
+          inlineFeedback={actionFeedback}
           onChangeLineEnding={handleChangeLineEnding}
           onConvertEncoding={handleConvertEncoding}
           onReinterpretEncoding={handleReinterpretEncoding}
@@ -1720,10 +2176,14 @@ export function App() {
         isOpen={preferencesOpen}
         preferences={preferences}
         isDark={isDark}
-        onUpdate={updatePreferences}
+        updateState={updateState}
+        onCheckUpdate={() => void handleCheckForUpdates(false)}
+        onDownloadUpdate={() => void handleDownloadUpdate()}
+        onApplyUpdate={() => void handleApplyUpdate()}
+        onUpdate={handleUpdatePreferencesWithFeedback}
         onReset={() => {
           resetPreferences();
-          showToast("已恢复默认偏好设置", "info");
+          showFeedback(FEEDBACK_PRESETS.notice("已恢复默认设置"));
         }}
         onClose={() => {
           setPreferencesOpen(false);

@@ -14,6 +14,9 @@ import {
   SaveFileResult,
   SaveTextFileOptions,
   TextFilePayload,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+  UpdateDownloadResult,
 } from "../types/editor";
 
 export function isTauriRuntime(): boolean {
@@ -70,6 +73,7 @@ export async function saveTextFile(
       bytesWritten: blob.size,
       hadUnmappableChars: false,
       unmappableChars: [],
+      actualSavedContent: null,
       modifiedMs: Date.now(),
       contentHash: "",
     };
@@ -131,6 +135,9 @@ export async function getFileAssociationsStatus(): Promise<FileAssociationsOverv
       isWindows: false,
       exePath: "",
       hasPerExtIcons: false,
+      expectedIconsCount: 65,
+      availableIconsCount: 0,
+      missingIconsCount: 65,
       isAppRegistered: false,
       items: [],
     };
@@ -139,12 +146,16 @@ export async function getFileAssociationsStatus(): Promise<FileAssociationsOverv
 }
 
 export async function registerFileAssociations(
-  extensions: string[]
+  extensions: string[],
+  setAsDefault = false
 ): Promise<AssocActionResult> {
   if (!isTauriRuntime()) {
     throw new Error("仅桌面端支持设置文件默认打开方式。");
   }
-  return invoke<AssocActionResult>("register_file_associations", { extensions });
+  return invoke<AssocActionResult>("register_file_associations", {
+    extensions,
+    setAsDefault,
+  });
 }
 
 export async function unregisterFileAssociations(
@@ -159,6 +170,42 @@ export async function unregisterFileAssociations(
 export async function openWindowsDefaultAppsSettings(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("open_windows_default_apps_settings");
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("仅桌面端支持检查 GitHub 更新。");
+  }
+  return invoke<UpdateCheckResult>("check_for_updates");
+}
+
+export async function downloadUpdateAsset(): Promise<UpdateDownloadResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("仅桌面端支持下载更新。");
+  }
+  return invoke<UpdateDownloadResult>("download_update");
+}
+
+export async function applyDownloadedUpdate(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("apply_downloaded_update");
+}
+
+export async function openReleasePage(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await invoke("open_release_page", { url });
+}
+
+export async function subscribeUpdateDownloadProgress(
+  handler: (progress: UpdateDownloadProgress) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdateDownloadProgress>("update-download-progress", (event) => {
+    handler(event.payload);
+  });
 }
 
 export async function copyTextToClipboard(text: string): Promise<void> {

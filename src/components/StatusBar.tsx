@@ -12,12 +12,18 @@ import {
 } from "../types/editor";
 import { SYNTAX_OPTIONS, getSyntaxLabel } from "../utils/syntax";
 import { formatBytes } from "../utils/stats";
+import { StatusBarInlineFeedback } from "./ActionFeedback";
+import type { ActionFeedbackState } from "../hooks/useActionFeedback";
+
+export type SizeLabelMode = "exact" | "estimated" | "last-saved";
 
 interface StatusBarProps {
   tab: DocumentTab;
   cursor: CursorInfo;
   stats: DocumentStats;
   liveSizeBytes: number;
+  sizeLabelMode: SizeLabelMode;
+  inlineFeedback?: ActionFeedbackState;
   onChangeLineEnding: (lineEnding: LineEnding) => void;
   onConvertEncoding: (encoding: EncodingId) => void;
   onReinterpretEncoding: (encoding: EncodingId) => void;
@@ -32,6 +38,8 @@ export const StatusBar = React.memo(
     cursor,
     stats,
     liveSizeBytes,
+    sizeLabelMode,
+    inlineFeedback,
     onChangeLineEnding,
     onConvertEncoding,
     onReinterpretEncoding,
@@ -68,13 +76,13 @@ export const StatusBar = React.memo(
     ];
 
     return (
-      <footer className="pear-chrome-bar relative z-20 flex h-[26px] w-full shrink-0 items-center justify-between border-t border-black/[0.07] px-3 text-[11px] text-[#6e6e73] dark:border-white/[0.08] dark:text-[#98989f]">
+      <footer className="pear-chrome-bar relative z-20 flex h-[28px] w-full shrink-0 items-center justify-between border-t border-black/[0.08] px-3 text-[12px] text-[#4b4b52] dark:border-white/[0.09] dark:text-[#a1a1aa]">
         {/* Left: Calm Cursor Position, Document Stats & Size */}
         <div className="flex min-w-0 items-center gap-3 tabular-nums">
           <span className="truncate">
             行 {cursor.line}, 列 {cursor.column}
             {cursor.selectionLength > 0 && (
-              <span className="ml-1.5 text-[#007AFF] dark:text-[#0A84FF]">
+              <span className="ml-1.5 text-[#0066D6] dark:text-[#0A84FF]">
                 (已选 {cursor.selectionLength} 字符
                 {cursor.selectionWords > 0 ? ` / ${cursor.selectionWords} 词` : ""}
                 {cursor.selectedLines > 1 ? ` / ${cursor.selectedLines} 行` : ""})
@@ -82,25 +90,48 @@ export const StatusBar = React.memo(
             )}
           </span>
 
-          <span className="h-2.5 w-[1px] bg-black/[0.1] dark:bg-white/[0.12]" />
+          <span className="h-3 w-[1px] bg-black/[0.12] dark:bg-white/[0.14]" />
 
-          <span className="hidden truncate sm:inline">
-            {stats.lines.toLocaleString()} 行 · {stats.chars.toLocaleString()} 字符
+          <span
+            className="hidden truncate sm:inline"
+            title={
+              stats.isEstimatedChars
+                ? "大文件模式：字符数按 UTF-16 代码单元估算，已跳过词数统计"
+                : `字素字符数：${stats.chars.toLocaleString()} · 词数口径：${stats.cjkChars.toLocaleString()} 个汉字/CJK 字符 + ${stats.latinWords.toLocaleString()} 个英文/数字词（非中文分词）`
+            }
+          >
+            {stats.lines.toLocaleString()} 行 ·{" "}
+            {stats.isEstimatedChars ? "约 " : ""}
+            {stats.chars.toLocaleString()} 字符
             {stats.words >= 0 ? ` · ${stats.words.toLocaleString()} 词` : ""}
           </span>
 
-          {liveSizeBytes > 0 && (
+          {(liveSizeBytes > 0 || tab.path !== null) && (
             <>
-              <span className="hidden h-2.5 w-[1px] bg-black/[0.1] md:inline dark:bg-white/[0.12]" />
-              <span className="hidden text-[#8e8e93] md:inline">
-                {formatBytes(liveSizeBytes)}
+              <span className="hidden h-3 w-[1px] bg-black/[0.12] md:inline dark:bg-white/[0.14]" />
+              <span
+                className="hidden text-[#5c5c64] md:inline dark:text-[#a1a1aa]"
+                title={
+                  sizeLabelMode === "last-saved"
+                    ? `大文件模式：显示上次保存时磁盘大小 (${liveSizeBytes.toLocaleString()} B)，保存后更新`
+                    : sizeLabelMode === "estimated"
+                      ? `按当前目标编码 (${getEncodingLabel(tab.encoding)})、换行符 (${tab.lineEnding}) 与保存整理规则预计写入磁盘大小`
+                      : `与磁盘文件实际字节数一致 (${liveSizeBytes.toLocaleString()} B)`
+                }
+              >
+                {sizeLabelMode === "last-saved"
+                  ? `上次保存 · ${formatBytes(liveSizeBytes)}`
+                  : sizeLabelMode === "estimated"
+                    ? `预计 ${formatBytes(liveSizeBytes)}`
+                    : formatBytes(liveSizeBytes)}
               </span>
             </>
           )}
         </div>
 
-        {/* Right: Three Micro-Capsule Format Controls */}
+        {/* Right: Tier-3 Degraded Inline Feedback + Three Micro-Capsule Format Controls */}
         <div ref={menusRef} className="relative flex shrink-0 items-center gap-1.5">
+          {inlineFeedback && <StatusBarInlineFeedback feedback={inlineFeedback} />}
           {/* 1. Line Ending */}
           <div className="relative">
             <StatusCapsuleButton
@@ -245,16 +276,28 @@ export const StatusBar = React.memo(
       </footer>
     );
   },
-  (prev, next) =>
-    prev.cursor === next.cursor &&
-    prev.stats === next.stats &&
-    prev.liveSizeBytes === next.liveSizeBytes &&
-    prev.tab.id === next.tab.id &&
-    prev.tab.encoding === next.tab.encoding &&
-    prev.tab.lineEnding === next.tab.lineEnding &&
-    prev.tab.syntax === next.tab.syntax &&
-    prev.tab.hasMixedLineEndings === next.tab.hasMixedLineEndings &&
-    prev.tab.path === next.tab.path
+  (prev, next) => {
+    const prevInline =
+      prev.inlineFeedback?.visible && prev.inlineFeedback.placement === "statusbar";
+    const nextInline =
+      next.inlineFeedback?.visible && next.inlineFeedback.placement === "statusbar";
+    const inlineEqual =
+      prevInline === nextInline &&
+      (!nextInline || prev.inlineFeedback === next.inlineFeedback);
+    return (
+      inlineEqual &&
+      prev.cursor === next.cursor &&
+      prev.stats === next.stats &&
+      prev.liveSizeBytes === next.liveSizeBytes &&
+      prev.sizeLabelMode === next.sizeLabelMode &&
+      prev.tab.id === next.tab.id &&
+      prev.tab.encoding === next.tab.encoding &&
+      prev.tab.lineEnding === next.tab.lineEnding &&
+      prev.tab.syntax === next.tab.syntax &&
+      prev.tab.hasMixedLineEndings === next.tab.hasMixedLineEndings &&
+      prev.tab.path === next.tab.path
+    );
+  }
 );
 
 interface StatusCapsuleButtonProps {
@@ -274,10 +317,10 @@ const StatusCapsuleButton: React.FC<StatusCapsuleButtonProps> = ({
     onClick={onClick}
     title={title}
     className={[
-      "flex h-[18px] items-center gap-0.5 rounded-full px-2 text-[11px] font-medium transition-colors",
+      "flex h-[20px] items-center gap-0.5 rounded-full px-2 text-[11.5px] font-medium transition-colors",
       active
-        ? "bg-[#007AFF]/15 text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]"
-        : "bg-black/[0.04] text-[#48484a] hover:bg-black/[0.08] hover:text-[#1d1d1f] dark:bg-white/[0.06] dark:text-[#c7c7cc] dark:hover:bg-white/[0.12] dark:hover:text-white",
+        ? "bg-[#007AFF]/15 text-[#0066D6] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]"
+        : "bg-black/[0.05] text-[#3f3f46] hover:bg-black/[0.09] hover:text-[#18181b] dark:bg-white/[0.07] dark:text-[#d4d4d8] dark:hover:bg-white/[0.13] dark:hover:text-white",
     ].join(" ")}
   >
     <span>{label}</span>

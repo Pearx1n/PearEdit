@@ -24,6 +24,8 @@ const DEFAULT_PREFERENCES: EditorPreferences = {
   ensureFinalNewline: false,
   defaultEncoding: "utf-8",
   defaultLineEnding: "CRLF",
+  autoCheckUpdates: true,
+  autoDownloadUpdates: true,
 };
 
 const VALID_ENCODINGS = new Set<string>(ENCODING_OPTIONS.map((o) => o.id));
@@ -63,6 +65,8 @@ function sanitizePreferences(p: Partial<EditorPreferences>): EditorPreferences {
     ensureFinalNewline: p.ensureFinalNewline === true,
     defaultEncoding,
     defaultLineEnding,
+    autoCheckUpdates: p.autoCheckUpdates !== false,
+    autoDownloadUpdates: p.autoDownloadUpdates !== false,
   };
 }
 

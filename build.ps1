@@ -19,7 +19,7 @@ if ($LASTEXITCODE -ne 0) { Pop-Location; throw "Rust unit tests failed." }
 Pop-Location
 
 Write-Host "[3/4] Compiling Tauri 2.x Windows binary & LZMA NSIS installer..."
-npx --yes @tauri-apps/cli@2 build --bundles nsis
+npm run tauri -- build --bundles nsis
 if ($LASTEXITCODE -ne 0) { throw "Tauri build failed." }
 
 Write-Host "[4/4] Packaging release artifacts & checksums..."

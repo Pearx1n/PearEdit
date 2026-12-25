@@ -21,7 +21,7 @@ interface PathBreadcrumbBarProps {
   activeHeading: string | null;
   onSaveUntitled: () => void;
   onToggleOutline: () => void;
-  onCopyPathNotify: () => void;
+  onCopyPathResult: (ok: boolean) => void;
 }
 
 interface PathSegment {
@@ -69,12 +69,19 @@ export const PathBreadcrumbBar = React.memo(function PathBreadcrumbBar({
   activeHeading,
   onSaveUntitled,
   onToggleOutline,
-  onCopyPathNotify,
+  onCopyPathResult,
 }: PathBreadcrumbBarProps) {
   const segments = useMemo(
     () => (path ? splitPathSegments(path) : []),
     [path]
   );
+
+  const handleCopyPath = () => {
+    if (!path) return;
+    copyTextToClipboard(path)
+      .then(() => onCopyPathResult(true))
+      .catch(() => onCopyPathResult(false));
+  };
 
   return (
     <nav
@@ -82,10 +89,9 @@ export const PathBreadcrumbBar = React.memo(function PathBreadcrumbBar({
       onContextMenu={(e) => {
         if (!path) return;
         e.preventDefault();
-        copyTextToClipboard(path);
-        onCopyPathNotify();
+        handleCopyPath();
       }}
-      className="pear-breadcrumb-bar group relative z-20 flex h-[26px] w-full shrink-0 items-center justify-between border-b border-black/[0.055] px-3 text-[11px] text-[#6e6e73] dark:border-white/[0.06] dark:text-[#98989f]"
+      className="pear-breadcrumb-bar group relative z-20 flex h-[28px] w-full shrink-0 items-center justify-between border-b border-black/[0.07] px-3 text-[12px] text-[#52525b] dark:border-white/[0.07] dark:text-[#a1a1aa]"
     >
       {/* Left: Interactive Path Breadcrumb */}
       <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto pr-3">
@@ -115,8 +121,8 @@ export const PathBreadcrumbBar = React.memo(function PathBreadcrumbBar({
                   className={[
                     "flex max-w-[200px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 transition-colors",
                     seg.isFile
-                      ? "font-medium text-[#1d1d1f] hover:bg-black/[0.055] dark:text-[#e5e5ea] dark:hover:bg-white/[0.08]"
-                      : "text-[#6e6e73] hover:bg-black/[0.045] hover:text-[#1d1d1f] dark:text-[#8e8e96] dark:hover:bg-white/[0.07] dark:hover:text-[#e5e5ea]",
+                      ? "font-medium text-[#18181b] hover:bg-black/[0.06] dark:text-[#f4f4f5] dark:hover:bg-white/[0.08]"
+                      : "text-[#52525b] hover:bg-black/[0.05] hover:text-[#18181b] dark:text-[#a1a1aa] dark:hover:bg-white/[0.07] dark:hover:text-[#f4f4f5]",
                   ].join(" ")}
                 >
                   {seg.isFile ? (
@@ -139,10 +145,7 @@ export const PathBreadcrumbBar = React.memo(function PathBreadcrumbBar({
             ))}
 
             <button
-              onClick={() => {
-                copyTextToClipboard(path);
-                onCopyPathNotify();
-              }}
+              onClick={handleCopyPath}
               title="复制完整路径"
               className="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#a1a1aa] opacity-0 transition-opacity hover:bg-black/[0.06] hover:text-[#1d1d1f] group-hover:opacity-100 dark:hover:bg-white/[0.08] dark:hover:text-white"
             >

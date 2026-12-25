@@ -48,6 +48,7 @@ interface TitleBarProps {
   onToggleOutline: () => void;
   onOpenPreferences: () => void;
   onPrint: () => void;
+  onCopyPathResult?: (ok: boolean) => void;
   onUpdatePreferences: (patch: Partial<EditorPreferences>) => void;
   onRequestWindowClose: () => void;
 }
@@ -71,6 +72,7 @@ export const TitleBar = React.memo(function TitleBar({
   onToggleOutline,
   onOpenPreferences,
   onPrint,
+  onCopyPathResult,
   onUpdatePreferences,
   onRequestWindowClose,
 }: TitleBarProps) {
@@ -154,9 +156,9 @@ export const TitleBar = React.memo(function TitleBar({
           data-no-drag
           onClick={onNewTab}
           title="新建标签页 (Ctrl+N)"
-          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md text-[#5c5c63] transition-colors hover:bg-black/[0.06] hover:text-[#1d1d1f] dark:text-[#9c9ca4] dark:hover:bg-white/[0.08] dark:hover:text-[#f2f2f7]"
+          className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-md text-[#4b4b52] transition-colors hover:bg-black/[0.07] hover:text-[#18181b] dark:text-[#a1a1aa] dark:hover:bg-white/[0.09] dark:hover:text-[#f2f2f7]"
         >
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+          <Plus className="h-4 w-4" strokeWidth={1.85} />
         </button>
 
         <div
@@ -264,14 +266,14 @@ export const TitleBar = React.memo(function TitleBar({
             active={findOpen}
             onClick={onToggleFind}
           >
-            <Search className="h-3.5 w-3.5" strokeWidth={1.65} />
+            <Search className="h-4 w-4" strokeWidth={1.7} />
           </ToolbarIconButton>
 
           <ToolbarIconButton
             title="偏好设置 (Ctrl+,)"
             onClick={onOpenPreferences}
           >
-            <Settings className="h-3.5 w-3.5" strokeWidth={1.65} />
+            <Settings className="h-4 w-4" strokeWidth={1.7} />
           </ToolbarIconButton>
 
           {/* Clean View & File Menu */}
@@ -281,7 +283,7 @@ export const TitleBar = React.memo(function TitleBar({
               active={menuOpen}
               onClick={() => setMenuOpen((v) => !v)}
             >
-              <MoreHorizontal className="h-4 w-4" strokeWidth={1.65} />
+              <MoreHorizontal className="h-4 w-4" strokeWidth={1.75} />
             </ToolbarIconButton>
 
             {menuOpen && (
@@ -485,8 +487,11 @@ export const TitleBar = React.memo(function TitleBar({
               <div className="my-1 h-[1px] bg-black/[0.07] dark:bg-white/[0.09]" />
               <button
                 onClick={() => {
-                  copyTextToClipboard(menuTab.path!);
+                  const targetPath = menuTab.path!;
                   setTabMenu(null);
+                  copyTextToClipboard(targetPath)
+                    .then(() => onCopyPathResult?.(true))
+                    .catch(() => onCopyPathResult?.(false));
                 }}
                 className="flex w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-[#007AFF] hover:text-white dark:hover:bg-[#0A84FF]"
               >
@@ -526,10 +531,10 @@ const ToolbarIconButton: React.FC<ToolbarIconButtonProps> = ({
     onClick={onClick}
     title={title}
     className={[
-      "flex h-[26px] w-[28px] items-center justify-center rounded-md transition-colors",
+      "flex h-[28px] w-[28px] items-center justify-center rounded-md transition-colors",
       active
-        ? "bg-[#007AFF]/[0.13] text-[#007AFF] dark:bg-[#0A84FF]/[0.2] dark:text-[#0A84FF]"
-        : "text-[#5c5c63] hover:bg-black/[0.06] hover:text-[#1d1d1f] dark:text-[#9c9ca4] dark:hover:bg-white/[0.08] dark:hover:text-[#f2f2f7]",
+        ? "bg-[#007AFF]/[0.14] text-[#0066D6] dark:bg-[#0A84FF]/[0.2] dark:text-[#0A84FF]"
+        : "text-[#4b4b52] hover:bg-black/[0.07] hover:text-[#18181b] dark:text-[#a1a1aa] dark:hover:bg-white/[0.09] dark:hover:text-[#f2f2f7]",
     ].join(" ")}
   >
     {children}

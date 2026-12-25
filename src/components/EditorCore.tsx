@@ -56,6 +56,10 @@ import {
   loadLanguageExtension,
 } from "../utils/syntax";
 import { computeDocumentStats, countGraphemes } from "../utils/stats";
+import {
+  ActionFeedbackInput,
+  FEEDBACK_PRESETS,
+} from "../hooks/useActionFeedback";
 
 export interface EditorCoreHandle {
   focus: () => void;
@@ -73,6 +77,8 @@ interface EditorCoreProps {
   onContentChange: (tabId: string, content: string) => void;
   onCursorChange: (info: CursorInfo) => void;
   onOpenFind: (withReplace: boolean) => void;
+  onEditorAction?: (action: ActionFeedbackInput) => void;
+  onViewportLayoutChange?: () => void;
 }
 
 class EolWidget extends WidgetType {
@@ -304,6 +310,8 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
       onContentChange,
       onCursorChange,
       onOpenFind,
+      onEditorAction,
+      onViewportLayoutChange,
     },
     ref
   ) {
@@ -328,12 +336,16 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
       onContentChange,
       onCursorChange,
       onOpenFind,
+      onEditorAction,
+      onViewportLayoutChange,
     });
     callbacksRef.current = {
       onDirtyMark,
       onContentChange,
       onCursorChange,
       onOpenFind,
+      onEditorAction,
+      onViewportLayoutChange,
     };
 
     const flushPendingContent = () => {
@@ -459,6 +471,84 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
           c.lineNumbers.of(dyn.lineNumbers),
           c.invisibles.of(dyn.invisibles),
           c.tabSize.of(dyn.tabSize),
+          EditorView.domEventObservers({
+            copy: (event, view) => {
+              // Only report copy when focus/selection is inside the editor and clipboardData is available
+              const selObj = window.getSelection();
+              if (
+                !event.clipboardData ||
+                !selObj ||
+                !selObj.anchorNode ||
+                !view.contentDOM.contains(selObj.anchorNode)
+              ) {
+                return;
+              }
+              const doc = view.state.doc;
+              const nonEmpty = view.state.selection.ranges.filter((r) => !r.empty);
+              if (nonEmpty.length > 0) {
+                let totalLines = 0;
+                let lastLine = -1;
+                let rawChars = 0;
+                for (const r of nonEmpty) {
+                  rawChars += r.to - r.from;
+                  const startLine = doc.lineAt(r.from).number;
+                  const endLine = doc.lineAt(r.to).number;
+                  if (endLine > startLine) {
+                    const effectiveStart = Math.max(startLine, lastLine + 1);
+                    if (endLine >= effectiveStart) {
+                      totalLines += endLine - effectiveStart + 1;
+                    }
+                    lastLine = Math.max(lastLine, endLine);
+                  } else if (startLine > lastLine) {
+                    totalLines += 1;
+                    lastLine = startLine;
+                  }
+                }
+                if (totalLines > 1) {
+                  callbacksRef.current.onEditorAction?.(
+                    FEEDBACK_PRESETS.copyLines(totalLines)
+                  );
+                } else if (rawChars <= 100_000) {
+                  let graphemes = 0;
+                  for (const r of nonEmpty) {
+                    graphemes += countGraphemes(doc.sliceString(r.from, r.to));
+                  }
+                  if (graphemes > 0) {
+                    callbacksRef.current.onEditorAction?.(
+                      FEEDBACK_PRESETS.copyChars(graphemes)
+                    );
+                  }
+                } else {
+                  callbacksRef.current.onEditorAction?.(
+                    FEEDBACK_PRESETS.copyPlain()
+                  );
+                }
+                return;
+              }
+
+              // Empty selection: CodeMirror performs line-wise copy on current line(s)
+              let lineCount = 0;
+              let hasNonEmptyLine = false;
+              let lastLine = -1;
+              for (const r of view.state.selection.ranges) {
+                const line = doc.lineAt(r.from);
+                if (line.number > lastLine) {
+                  lastLine = line.number;
+                  lineCount++;
+                  if (line.length > 0) hasNonEmptyLine = true;
+                }
+              }
+              if (lineCount > 1) {
+                callbacksRef.current.onEditorAction?.(
+                  FEEDBACK_PRESETS.copyLines(lineCount)
+                );
+              } else if (hasNonEmptyLine) {
+                callbacksRef.current.onEditorAction?.(
+                  FEEDBACK_PRESETS.copyPlain()
+                );
+              }
+            },
+          }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               const currentId = activeTabIdRef.current;
@@ -476,9 +566,95 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
                 }
               }, 200);
               pendingSyncRef.current = { tabId: currentId, timer };
+
+              // Emit transient feedback strictly from committed CodeMirror transactions
+              for (const tr of update.transactions) {
+                if (!tr.docChanged) continue;
+                if (tr.isUserEvent("undo")) {
+                  callbacksRef.current.onEditorAction?.(FEEDBACK_PRESETS.undo());
+                  break;
+                }
+                if (tr.isUserEvent("redo")) {
+                  callbacksRef.current.onEditorAction?.(FEEDBACK_PRESETS.redo());
+                  break;
+                }
+                if (tr.isUserEvent("delete.cut")) {
+                  const startDoc = update.startState.doc;
+                  let lineCount = 0;
+                  let lastLine = -1;
+                  let rawLen = 0;
+                  let isLinewise = false;
+                  const cutSlices: [number, number][] = [];
+                  tr.changes.iterChanges((fromA, toA) => {
+                    if (toA <= fromA) return;
+                    rawLen += toA - fromA;
+                    cutSlices.push([fromA, toA]);
+                    const startLine = startDoc.lineAt(fromA);
+                    const endPos = Math.max(fromA, toA - 1);
+                    const endLine = startDoc.lineAt(endPos);
+                    if (
+                      fromA === startLine.from &&
+                      (toA === endLine.to + 1 ||
+                        (endLine.number === startDoc.lines && toA === endLine.to))
+                    ) {
+                      isLinewise = true;
+                    }
+                    const effectiveStart = Math.max(startLine.number, lastLine + 1);
+                    if (endLine.number >= effectiveStart) {
+                      lineCount += endLine.number - effectiveStart + 1;
+                    }
+                    lastLine = Math.max(lastLine, endLine.number);
+                  });
+                  if (rawLen > 0) {
+                    if (isLinewise || lineCount > 1) {
+                      callbacksRef.current.onEditorAction?.(
+                        FEEDBACK_PRESETS.cutLines(Math.max(1, lineCount))
+                      );
+                    } else if (rawLen <= 100_000) {
+                      let graphemes = 0;
+                      for (const [f, t] of cutSlices) {
+                        graphemes += countGraphemes(startDoc.sliceString(f, t));
+                      }
+                      if (graphemes > 0) {
+                        callbacksRef.current.onEditorAction?.(
+                          FEEDBACK_PRESETS.cutChars(graphemes)
+                        );
+                      }
+                    } else {
+                      callbacksRef.current.onEditorAction?.(
+                        FEEDBACK_PRESETS.cutLines(1)
+                      );
+                    }
+                  }
+                  break;
+                }
+                if (tr.isUserEvent("input.paste")) {
+                  // Single-line paste is silent by design; multi-line paste reports line count
+                  let maxPastedLines = 0;
+                  tr.changes.iterChanges((_fA, _tA, _fB, _tB, inserted) => {
+                    if (inserted.lines > maxPastedLines) {
+                      maxPastedLines = inserted.lines;
+                    }
+                  });
+                  if (maxPastedLines > 1) {
+                    callbacksRef.current.onEditorAction?.(
+                      FEEDBACK_PRESETS.pasteLines(maxPastedLines)
+                    );
+                  }
+                  break;
+                }
+              }
             }
             if (update.selectionSet || update.docChanged) {
               callbacksRef.current.onCursorChange(extractCursorInfo(update.state));
+            }
+            if (
+              update.docChanged ||
+              update.selectionSet ||
+              update.viewportChanged ||
+              update.geometryChanged
+            ) {
+              callbacksRef.current.onViewportLayoutChange?.();
             }
           }),
         ],
@@ -521,7 +697,13 @@ export const EditorCore = forwardRef<EditorCoreHandle, EditorCoreProps>(
       onCursorChange(extractCursorInfo(initialState));
       view.focus();
 
+      const handleScroll = () => {
+        callbacksRef.current.onViewportLayoutChange?.();
+      };
+      view.scrollDOM.addEventListener("scroll", handleScroll, { passive: true });
+
       return () => {
+        view.scrollDOM.removeEventListener("scroll", handleScroll);
         if (pendingSyncRef.current) {
           window.clearTimeout(pendingSyncRef.current.timer);
           pendingSyncRef.current = null;

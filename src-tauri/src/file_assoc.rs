@@ -98,6 +98,9 @@ pub struct FileAssociationsOverview {
     pub is_windows: bool,
     pub exe_path: String,
     pub has_per_ext_icons: bool,
+    pub expected_icons_count: usize,
+    pub available_icons_count: usize,
+    pub missing_icons_count: usize,
     pub is_app_registered: bool,
     pub items: Vec<ExtensionAssocStatus>,
 }
@@ -151,14 +154,31 @@ fn resolve_icon_value(exe_path: &std::path::Path, ext: &str) -> String {
     format!("\"{}\",0", exe_path.to_string_lossy())
 }
 
-fn has_bundled_per_ext_icons(exe_path: &std::path::Path) -> bool {
-    exe_path
-        .parent()
-        .map(|dir| {
-            dir.join("file-icons").join("txt.ico").is_file()
-                || dir.join("resources").join("file-icons").join("txt.ico").is_file()
-        })
-        .unwrap_or(false)
+/// Count how many of the 65 expected per-format icons (63 supported extensions + `makefile` + `file`)
+/// actually exist alongside the executable.
+fn inspect_bundled_icons(exe_path: &std::path::Path) -> (usize, usize) {
+    let expected = SUPPORTED_EXTENSIONS.len() + 2; // 63 extensions + makefile + file = 65
+    let Some(dir) = exe_path.parent() else {
+        return (expected, 0);
+    };
+
+    let candidate_dirs = [dir.join("file-icons"), dir.join("resources").join("file-icons")];
+    let Some(icons_dir) = candidate_dirs.into_iter().find(|d| d.is_dir()) else {
+        return (expected, 0);
+    };
+
+    let mut available = 0usize;
+    for spec in SUPPORTED_EXTENSIONS {
+        if icons_dir.join(format!("{}.ico", spec.ext)).is_file() {
+            available += 1;
+        }
+    }
+    for extra in ["makefile", "file"] {
+        if icons_dir.join(format!("{extra}.ico")).is_file() {
+            available += 1;
+        }
+    }
+    (expected, available)
 }
 
 #[cfg(target_os = "windows")]
@@ -370,7 +390,9 @@ mod win_impl {
 
     pub fn get_overview() -> Result<FileAssociationsOverview, String> {
         let exe_path = current_exe_clean()?;
-        let has_icons = has_bundled_per_ext_icons(&exe_path);
+        let (expected_icons_count, available_icons_count) = inspect_bundled_icons(&exe_path);
+        let missing_icons_count = expected_icons_count.saturating_sub(available_icons_count);
+        let has_icons = available_icons_count == expected_icons_count && expected_icons_count > 0;
         let is_app_registered = reg_read_string(
             HKEY_CURRENT_USER,
             r"Software\RegisteredApplications",
@@ -431,12 +453,18 @@ mod win_impl {
             is_windows: true,
             exe_path: exe_path.to_string_lossy().to_string(),
             has_per_ext_icons: has_icons,
+            expected_icons_count,
+            available_icons_count,
+            missing_icons_count,
             is_app_registered,
             items,
         })
     }
 
-    pub fn register_extensions(extensions: Vec<String>) -> Result<AssocActionResult, String> {
+    pub fn register_extensions(
+        extensions: Vec<String>,
+        set_as_default: bool,
+    ) -> Result<AssocActionResult, String> {
         let exe_path = current_exe_clean()?;
         ensure_app_capabilities(&exe_path)?;
 
@@ -493,22 +521,25 @@ mod win_impl {
                 "",
             )?;
 
-            // Respect Windows 10/11 UserChoice protection: only set HKCU default directly when unlocked
-            match read_user_choice_prog_id(ext) {
-                None => {
-                    reg_write_string(
-                        HKEY_CURRENT_USER,
-                        &format!(r"Software\Classes\.{ext}"),
-                        None,
-                        &prog_id,
-                    )?;
-                    direct_default_count += 1;
-                }
-                Some(ref current) if is_pearedit_prog_id(current) => {
-                    direct_default_count += 1;
-                }
-                Some(_) => {
-                    needs_system_settings_count += 1;
+            // Only touch HKCU\Software\Classes\.<ext> default value when user explicitly requests "设为默认".
+            // "注册到打开方式" (set_as_default = false) leaves existing defaults strictly untouched.
+            if set_as_default {
+                match read_user_choice_prog_id(ext) {
+                    None => {
+                        reg_write_string(
+                            HKEY_CURRENT_USER,
+                            &format!(r"Software\Classes\.{ext}"),
+                            None,
+                            &prog_id,
+                        )?;
+                        direct_default_count += 1;
+                    }
+                    Some(ref current) if is_pearedit_prog_id(current) => {
+                        direct_default_count += 1;
+                    }
+                    Some(_) => {
+                        needs_system_settings_count += 1;
+                    }
                 }
             }
 
@@ -633,6 +664,9 @@ pub fn get_overview() -> Result<FileAssociationsOverview, String> {
             is_windows: false,
             exe_path: String::new(),
             has_per_ext_icons: false,
+            expected_icons_count: SUPPORTED_EXTENSIONS.len() + 2,
+            available_icons_count: 0,
+            missing_icons_count: SUPPORTED_EXTENSIONS.len() + 2,
             is_app_registered: false,
             items: SUPPORTED_EXTENSIONS
                 .iter()
@@ -650,14 +684,17 @@ pub fn get_overview() -> Result<FileAssociationsOverview, String> {
     }
 }
 
-pub fn register_extensions(extensions: Vec<String>) -> Result<AssocActionResult, String> {
+pub fn register_extensions(
+    extensions: Vec<String>,
+    set_as_default: bool,
+) -> Result<AssocActionResult, String> {
     #[cfg(target_os = "windows")]
     {
-        win_impl::register_extensions(extensions)
+        win_impl::register_extensions(extensions, set_as_default)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = extensions;
+        let _ = (extensions, set_as_default);
         Err("仅 Windows 支持配置文件关联".to_string())
     }
 }

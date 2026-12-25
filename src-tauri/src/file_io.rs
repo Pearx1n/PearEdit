@@ -42,6 +42,7 @@ pub struct SaveFileResult {
     pub bytes_written: usize,
     pub had_unmappable_chars: bool,
     pub unmappable_chars: Vec<String>,
+    pub actual_saved_content: Option<String>,
     pub modified_ms: Option<u64>,
     pub content_hash: String,
 }
@@ -1222,12 +1223,21 @@ pub fn write_file_encoded(
         .unwrap_or("未命名")
         .to_string();
 
+    let actual_saved_content = if had_unmappable_chars && options.allow_unmappable {
+        decode_bytes_with_encoding(&bytes, encoding_id)
+            .ok()
+            .map(|(decoded, _)| normalize_to_lf(&decoded))
+    } else {
+        None
+    };
+
     Ok(SaveFileResult {
         path: canonical_saved,
         file_name,
         bytes_written: bytes.len(),
         had_unmappable_chars,
         unmappable_chars,
+        actual_saved_content,
         modified_ms: file_modified_ms(path),
         content_hash,
     })
